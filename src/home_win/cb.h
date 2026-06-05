@@ -1,8 +1,7 @@
 #pragma once
 #include <gtkmm.h>
-#include <gtkmm/scrolledwindow.h>
 
-class ChessboardTab : public Gtk::ScrolledWindow {
+class ChessboardTab : public Gtk::DrawingArea  {
 
 public:
     ChessboardTab();
