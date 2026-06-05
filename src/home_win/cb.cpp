@@ -1,19 +1,38 @@
 #include "cb.h"
+#include <iostream>
 
 ChessboardTab::ChessboardTab() {
     set_margin(10);
-    m_picture.set_filename("static/wood4.jpg");
-    m_picture.set_expand(true);
-    m_picture.set_halign(Gtk::Align::FILL);
-    m_picture.set_valign(Gtk::Align::FILL);
-    m_picture.set_size_request(500, 500);
-    set_child(m_picture);
+    set_size_request(500, 500);
+    try {
+        m_board_surface = Cairo::ImageSurface::create_from_png("static/board/wood4.png");
+
+    } catch (const Glib::Error& ex) {
     
-
-
-
-
+        std::cerr << "Failed to load image!" << std::endl;
+    
+    
+    }
+    set_draw_func(sigc::mem_fun(*this, &ChessboardTab::on_draw));
 }
 
+void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height) {
 
+if (!m_board_surface) {
+        return; 
+    }
+
+    cr->save();
+
+    // Scale perfectly
+    double scale_x = static_cast<double>(width) / m_board_surface->get_width();
+    double scale_y = static_cast<double>(height) / m_board_surface->get_height();
+    cr->scale(scale_x, scale_y);
+
+    // Paint directly with zero conversions!
+    cr->set_source(m_board_surface, 0, 0);
+    cr->paint();
+
+    cr->restore();
+}
 

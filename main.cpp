@@ -6,10 +6,10 @@ class MyWindow : public Gtk::Window {
 public:
     MyWindow() {
         set_title("Modular GTK 4 App");
-        set_default_size(1200, 800);
+        set_default_size(800, 800);
 
         // Append the custom class components directly as tabs!
-        m_notebook.append_page(m_home_page, "Home");
+        m_notebook.append_page(m_home_page, "Play");
 
         set_child(m_notebook);
     }
