@@ -1,4 +1,5 @@
 #include "cb.h"
+#include <algorithm>
 #include <iostream>
 
 ChessboardTab::ChessboardTab() {
@@ -27,7 +28,9 @@ if (!m_board_surface) {
     // Scale perfectly
     double scale_x = static_cast<double>(width) / m_board_surface->get_width();
     double scale_y = static_cast<double>(height) / m_board_surface->get_height();
-    cr->scale(scale_x, scale_y);
+
+    double scaled_result = std::min(scale_x, scale_y);
+    cr->scale(scaled_result, scaled_result);
 
     // Paint directly with zero conversions!
     cr->set_source(m_board_surface, 0, 0);
