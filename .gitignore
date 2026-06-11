@@ -1,3 +1,4 @@
 build/
 .cache
 /CMakeLists.txt
+src/logic/piece_location/FEN2location/target/
