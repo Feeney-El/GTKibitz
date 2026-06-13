@@ -1,4 +1,4 @@
-use shakmaty::{Chess, CastlingMode, Position};
+use shakmaty::{CastlingMode, Chess, Position, uci};
 use shakmaty::fen::Fen;
 use shakmaty::uci::UciMove;
 
@@ -13,13 +13,25 @@ fn main() {
     let uci: UciMove = "b1c3".parse().unwrap();
 
     // Convert UCI -> Move
-    let mv = uci.to_move(&pos).unwrap();
+    let mv1 = uci.to_move(&pos).unwrap();
 
     // Play move
-    pos.play_unchecked(&mv);
+    pos.play_unchecked(mv1);
 
     // Convert back to FEN
     let new_fen = Fen::from_position(&pos, shakmaty::EnPassantMode::Legal);
 
+    let uci2: UciMove = "g1f3".parse().unwrap();
+    
+    let mv2 = uci2.to_move(&pos).unwrap();
+    pos.play_unchecked(mv2);
+
+
+    let new_new_fen = Fen::from_position(&pos, shakmaty::EnPassantMode::Legal);
     println!("{}", new_fen);
+
+    println!("{}", new_new_fen);
+
+
 }
+
