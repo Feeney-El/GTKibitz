@@ -1,37 +1,35 @@
-use shakmaty::{CastlingMode, Chess, Position, uci};
+use shakmaty::{CastlingMode, Chess, Position, EnPassantMode};
 use shakmaty::fen::Fen;
 use shakmaty::uci::UciMove;
 
-fn main() {
-    let fen_str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
-    // Parse FEN
-    let fen: Fen = fen_str.parse().unwrap();
-    let mut pos: Chess = fen.into_position(CastlingMode::Standard).unwrap();
+fn fen_upgrade(fen_str: &str, movement_str: &str) -> String {
 
-    // Parse move
-    let uci: UciMove = "b1c3".parse().unwrap();
+    let fen: Fen = fen_str.parse().expect("Failed to parse FEN");
+    let pos: Chess = fen.into_position(CastlingMode::Standard).expect("Failed to generate position new!");
 
-    // Convert UCI -> Move
-    let mv1 = uci.to_move(&pos).unwrap();
+    let uci_move: UciMove = movement_str.parse().expect("Invalid UCI syntax");
+    let movement = uci_move.to_move(&pos).expect("Illegal move for this position");
 
-    // Play move
-    pos.play_unchecked(mv1);
+    let new_pos = pos.play(movement).expect("Failed to play move");
+    let new_fen: String = Fen::from_position(&new_pos, EnPassantMode::Legal).to_string();
 
-    // Convert back to FEN
-    let new_fen = Fen::from_position(&pos, shakmaty::EnPassantMode::Legal);
-
-    let uci2: UciMove = "g1f3".parse().unwrap();
-    
-    let mv2 = uci2.to_move(&pos).unwrap();
-    pos.play_unchecked(mv2);
-
-
-    let new_new_fen = Fen::from_position(&pos, shakmaty::EnPassantMode::Legal);
-    println!("{}", new_fen);
-
-    println!("{}", new_new_fen);
-
-
+    new_fen
 }
+
+
+
+
+
+fn main() {
+
+    let test = fen_upgrade("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 1 1",
+                                    "e7e5");
+    
+    println!("{}", "-------------");
+    println!("{}", test);
+    println!("{}", "-------------");
+}
+
+
 
