@@ -1,4 +1,4 @@
-use shakmaty::{CastlingMode, Chess, Position, EnPassantMode};
+use shakmaty::{CastlingMode, Chess, EnPassantMode, MoveList, Position};
 use shakmaty::fen::Fen;
 use shakmaty::uci::UciMove;
 
@@ -17,18 +17,27 @@ fn fen_upgrade(fen_str: &str, movement_str: &str) -> String {
     new_fen
 }
 
+fn valid_movement_list(fen_str: &str) -> MoveList {
+    let fen: Fen = fen_str.parse().expect("Failed to parse FEN");
+    let pos: Chess = fen.into_position(CastlingMode::Standard).expect("Failed to generate position new!");
 
+    pos.legal_moves()
+}
 
 
 
 fn main() {
 
-    let test = fen_upgrade("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 1 1",
+    let test = fen_upgrade("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 1 1",
                                     "e7e5");
     
     println!("{}", "-------------");
     println!("{}", test);
     println!("{}", "-------------");
+
+    let valid_moves = valid_movement_list("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 1 1");
+    println!("{:?}", valid_moves);
+
 }
 
 
