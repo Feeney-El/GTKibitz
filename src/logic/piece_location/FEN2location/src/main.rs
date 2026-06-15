@@ -17,6 +17,7 @@ fn fen_upgrade(fen_str: &str, movement_str: &str) -> String {
     new_fen
 }
 
+// get the list of valid moves of all pieces for a given FEN position
 fn valid_movement_list(fen_str: &str) -> MoveList {
     let fen: Fen = fen_str.parse().expect("Failed to parse FEN");
     let pos: Chess = fen.into_position(CastlingMode::Standard).expect("Failed to generate position new!");
@@ -25,11 +26,10 @@ fn valid_movement_list(fen_str: &str) -> MoveList {
 }
 
 
-
 fn main() {
 
-    let test = fen_upgrade("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 1 1",
-                                    "e7e5");
+    let test = fen_upgrade("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+                                    "e2e4");
     
     println!("{}", "-------------");
     println!("{}", test);
