@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <iostream>
 
+
 ChessboardTab::ChessboardTab() 
     : Gtk::Box(Gtk::Orientation::HORIZONTAL, 10)
 {
@@ -17,6 +18,17 @@ ChessboardTab::ChessboardTab()
     }
     m_drawing_area.set_draw_func(sigc::mem_fun(*this, &ChessboardTab::on_draw));
     append(m_drawing_area);
+
+
+    load_pieces();
+
+    for (int r = 0; r < 8; ++r) {
+        for (int c = 0; c < 8; ++c) {
+            m_board_state[r][c] = "";
+        }
+    }
+
+    m_board_state[0][0] = "bR"; m_board_state[0][1] = "bN"; m_board_state[0][4] = "bK"; m_board_state[0][3] = "bQ"; m_board_state[0][2] = "bB"; m_board_state[0][5] = "bB"; m_board_state[0][6] = "bN"; m_board_state[0][7] = "bR";
 
 
     m_scrolled_window.set_child(m_list_box);
@@ -46,8 +58,26 @@ ChessboardTab::ChessboardTab()
         m_list_box.append(*row_label);
     }
 
-
 }
+
+
+void ChessboardTab::load_pieces() {
+
+    std::vector<std::string> names = {"wP", "wR", "wN", "wB", "wQ", "wK", "bP", "bR", "bN", "bB", "bQ", "bK"};
+    
+    for (const auto& name : names) {
+        std::string path = "static/piece/fresca/" + name + ".svg";
+        try {
+            auto file = Gio::File::create_for_path(path);
+            m_pieces[name] = Gdk::Texture::create_from_file(file);
+
+        } catch (const std::exception& e) {
+            std::cerr << "Failed to load piece asset: " << path << " -> " << e.what() << std::endl;
+        }
+    }
+}
+
+
 
 void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height) {
 
@@ -66,17 +96,70 @@ void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, 
     double scale_y = static_cast<double>(height) / m_board_surface->get_height();
 
     double scaled_result = std::min(scale_x, scale_y);
-    // cr->scale(scaled_result, scaled_result);
+
+
+
+    // center the board
+    double offset_x = (width - m_board_surface->get_width() * scaled_result) / 2.0;
+    double offset_y = (height - m_board_surface->get_height() * scaled_result) / 2.0;
+
+    cr->translate(offset_x, offset_y);
+    cr->scale(scaled_result, scaled_result);
+
+    cr -> set_source(m_board_surface, 0, 0);
+    cr -> paint();
+
+
+
+    double board_width = m_board_surface->get_width();
+    double board_height = m_board_surface->get_height();
+    double square_width = board_width / 8.0;
+    double square_height = board_height / 8.0;
 
 
     if (scaled_result > 0.0) {
-        cr->scale(scaled_result, scaled_result);
+        for (int row = 0; row < 8; ++row) {
+            for (int col = 0; col < 8; ++col) {
+                std::string piece_code = m_board_state[row][col];
+                
+                if (piece_code.empty()) continue;
 
-        // Paint directly with zero conversions!
-        cr->set_source(m_board_surface, 0, 0);
-        cr->paint();
+                auto it = m_pieces.find(piece_code);
+
+                if (it != m_pieces.end() && it->second) {
+                    auto texture = it->second;
+
+                    cr->save();
+                    
+                    double pos_x = col * square_width;
+                    double pos_y = row * square_height;
+                    cr->translate(pos_x, pos_y);
+
+                    double piece_scale_x = square_width / texture->get_width();
+                    double piece_scale_y = square_height / texture->get_height();
+                    cr->scale(piece_scale_x, piece_scale_y);
+
+                    GdkPixbuf* raw = gdk_pixbuf_get_from_texture(texture->gobj());
+                    if (raw) {
+                        auto pixbuf = Glib::wrap(raw);
+                        Gdk::Cairo::set_source_pixbuf(cr, pixbuf, 0, 0);
+                    }
+
+
+                    cr->paint();
+
+                    cr->restore(); // Restore square location translation
+                }
+            }
+        }
     }
+
 
     cr->restore();
 }
+
+
+
+
+
 
