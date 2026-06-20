@@ -28,7 +28,7 @@ protected:
     void on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height);
     Cairo::RefPtr<Cairo::ImageSurface> m_board_surface;
     
-
+    void mouse_clicked(int button, int x, int y);
 
 
 };

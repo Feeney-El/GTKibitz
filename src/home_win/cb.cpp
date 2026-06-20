@@ -56,9 +56,20 @@ ChessboardTab::ChessboardTab()
         row_label->set_margin_bottom(4);
 
         m_list_box.append(*row_label);
+
     }
 
+    auto click_gesture = Gtk::GestureClick::create();
+    click_gesture->signal_pressed().connect(sigc::mem_fun(*this, &ChessboardTab::mouse_clicked));
+    m_drawing_area.add_controller(click_gesture);
+
 }
+
+
+void ChessboardTab::mouse_clicked(int button, int x, int y) {
+    std::cout << "Mouse clicked at: (" << x << ", " << y << ") with button " << button << std::endl;
+}
+
 
 
 void ChessboardTab::load_pieces() {
