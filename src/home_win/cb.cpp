@@ -32,8 +32,9 @@ ChessboardTab::ChessboardTab()
 
 
     m_scrolled_window.set_child(m_list_box);
-    m_scrolled_window.set_vexpand(false);   
-    m_scrolled_window.set_valign(Gtk::Align::START);
+    m_scrolled_window.set_vexpand(true);
+    m_scrolled_window.set_hexpand(false);
+    // m_scrolled_window.set_valign(Gtk::Align::START);
 
     
     m_drawing_area.set_hexpand(true);
