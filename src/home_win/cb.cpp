@@ -68,7 +68,39 @@ ChessboardTab::ChessboardTab()
 
 
 void ChessboardTab::mouse_clicked(int button, int x, int y) {
-    std::cout << "Mouse clicked at: (" << x << ", " << y << ") with button " << button << std::endl;
+
+
+    int width  = m_drawing_area.get_width();
+    int height = m_drawing_area.get_height();
+
+    double scale_x = static_cast<double>(width) / m_board_surface->get_width();
+    double scale_y = static_cast<double>(height) / m_board_surface->get_height();
+    // 1024(board pixel) * scale_x = m_drawing_area length
+
+    double scaled_result = std::min(scale_x, scale_y);
+
+    double top_left_x = (width  - m_board_surface->get_width()  * scaled_result) / 2.0;
+    double top_left_y = (height - m_board_surface->get_height() * scaled_result) / 2.0;
+
+    int one_square_length = static_cast<int>(std::min(m_board_surface->get_width()*scale_x, m_board_surface->get_height()*scale_y)) /8 ;
+
+    // int real_location_x = (x - top_left_x)/one_square_length;
+    // int real_location_y = (y - top_left_y)/one_square_length;
+
+    int real_location_x = static_cast<int>(std::floor((x - top_left_x) / one_square_length));
+    int real_location_y = static_cast<int>(std::floor((y - top_left_y) / one_square_length));   
+    std::cout << "click location " << x << ", " << y << ") with button " << button << std::endl;
+    std::cout << " top_left " << top_left_x << ", " << top_left_y << ") with button " << button << std::endl;
+
+    std::cout << real_location_x;
+    std::cout << real_location_y <<std::endl;
+    // TOP LEFT AS 0,0
+    if ( real_location_x < 0 || real_location_x > 7 || real_location_y < 0 || real_location_y > 7) {
+        return;
+    } else {
+    std::cout << "chessboard location:  " << real_location_x << ", " << real_location_y << ") with button " << button << std::endl;
+    }
+
 }
 
 
@@ -87,6 +119,7 @@ void ChessboardTab::load_pieces() {
             std::cerr << "Failed to load piece asset: " << path << " -> " << e.what() << std::endl;
         }
     }
+
 }
 
 
@@ -110,7 +143,7 @@ void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, 
     double scaled_result = std::min(scale_x, scale_y);
 
 
-
+    
     // center the board
     double offset_x = (width - m_board_surface->get_width() * scaled_result) / 2.0;
     double offset_y = (height - m_board_surface->get_height() * scaled_result) / 2.0;
