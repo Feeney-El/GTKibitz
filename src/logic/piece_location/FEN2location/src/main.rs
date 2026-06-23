@@ -25,9 +25,19 @@ fn valid_movement_list(fen_str: &str) -> MoveList {
     pos.legal_moves()
 }
 
+fn test() -> Result<(), Box<dyn std::error::Error>> {
+    let fen: Fen = "r1bqkbnr/ppp2Qpp/2np4/4p3/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 0 4".parse()?;
+    let pos: Chess = fen.into_position(CastlingMode::Standard)?;
+    println!("Position: {:?}", pos.board());
+    
+    
+    
+    Ok(())
+}
+
 
 fn main() {
-
+    test().expect("Test failed");
     let test = fen_upgrade("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
                                     "e2e4");
     

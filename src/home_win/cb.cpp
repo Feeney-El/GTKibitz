@@ -89,16 +89,16 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
 
     int real_location_x = static_cast<int>(std::floor((x - top_left_x) / one_square_length));
     int real_location_y = static_cast<int>(std::floor((y - top_left_y) / one_square_length));   
-    std::cout << "click location " << x << ", " << y << ") with button " << button << std::endl;
-    std::cout << " top_left " << top_left_x << ", " << top_left_y << ") with button " << button << std::endl;
+    // std::cout << "click location " << x << ", " << y << ") with button " << button << std::endl;
+    // std::cout << " top_left " << top_left_x << ", " << top_left_y << ") with button " << button << std::endl;
 
-    std::cout << real_location_x;
-    std::cout << real_location_y <<std::endl;
+    // std::cout << real_location_x;
+    // std::cout << real_location_y <<std::endl;
     // TOP LEFT AS 0,0
     if ( real_location_x < 0 || real_location_x > 7 || real_location_y < 0 || real_location_y > 7) {
         return;
     } else {
-    std::cout << "chessboard location:  " << real_location_x << ", " << real_location_y << ") with button " << button << std::endl;
+        std::cout << "chessboard location:  " << real_location_x << ", " << real_location_y << ") with button " << button << std::endl;
     }
 
 }
