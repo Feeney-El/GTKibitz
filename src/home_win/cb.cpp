@@ -84,8 +84,7 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
 
     int one_square_length = static_cast<int>(std::min(m_board_surface->get_width()*scale_x, m_board_surface->get_height()*scale_y)) /8 ;
 
-    // int real_location_x = (x - top_left_x)/one_square_length;
-    // int real_location_y = (y - top_left_y)/one_square_length;
+
 
     int real_location_x = static_cast<int>(std::floor((x - top_left_x) / one_square_length));
     int real_location_y = static_cast<int>(std::floor((y - top_left_y) / one_square_length));   
@@ -96,11 +95,26 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
     // std::cout << real_location_y <<std::endl;
     // TOP LEFT AS 0,0
     if ( real_location_x < 0 || real_location_x > 7 || real_location_y < 0 || real_location_y > 7) {
+        m_select_row = -1;
+        m_select_col = -1;
         return;
-    } else {
-        std::cout << "chessboard location:  " << real_location_x << ", " << real_location_y << ") with button " << button << std::endl;
+    } 
+
+    if (real_location_y == m_select_row && real_location_x == m_select_col) {
+        // Clicked the same square again — deselect
+        m_select_row = -1;
+        m_select_col = -1;
+    } else if (!m_board_state[real_location_y][real_location_x].empty()) {
+        // Select this square (it has a piece)
+        m_select_row = real_location_y;
+        m_select_col = real_location_x;
+    } else if (m_board_state[real_location_x][real_location_y].empty()) {
+        //just for test
+        std::cout << "Selected an empty square: (" << real_location_x << ", " << real_location_y << ") with piece " << m_board_state[m_select_row][m_select_col] << std::endl;
+
     }
 
+    m_drawing_area.queue_draw(); // Request a redraw after the click event
 }
 
 
@@ -155,6 +169,17 @@ void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, 
     cr -> paint();
 
 
+    if (m_select_row >= 0 && m_select_col >= 0 && m_select_row < 8 && m_select_col < 8) {
+        cr->save();
+        cr->set_source_rgba(0.0, 1.0, 0.0, 0.2); // Green with some transparency
+        cr->rectangle(m_select_col * (m_board_surface->get_width() / 8.0), 
+                      m_select_row * (m_board_surface->get_height() / 8.0), 
+                      m_board_surface->get_width() / 8.0, 
+                      m_board_surface->get_height() / 8.0);
+        cr->fill();
+        cr->restore();
+    }
+
 
     double board_width = m_board_surface->get_width();
     double board_height = m_board_surface->get_height();
@@ -184,6 +209,8 @@ void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, 
                     double piece_scale_y = square_height / texture->get_height();
                     cr->scale(piece_scale_x, piece_scale_y);
 
+
+
                     GdkPixbuf* raw = gdk_pixbuf_get_from_texture(texture->gobj());
                     if (raw) {
                         auto pixbuf = Glib::wrap(raw);
@@ -198,6 +225,8 @@ void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, 
             }
         }
     }
+
+
 
 
     cr->restore();

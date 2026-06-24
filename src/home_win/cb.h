@@ -29,7 +29,8 @@ protected:
     Cairo::RefPtr<Cairo::ImageSurface> m_board_surface;
     
     void mouse_clicked(int button, int x, int y);
-
+    int m_select_row = -1;
+    int m_select_col = -1;
 
 };
 
