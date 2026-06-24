@@ -22,6 +22,8 @@ protected:
     std::map<std::string, Glib::RefPtr<Gdk::Texture>> m_pieces;
 
 
+    Gtk::Grid m_grid;
+
     std::string m_board_state[8][8];
     void load_pieces();
 

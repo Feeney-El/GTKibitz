@@ -31,7 +31,7 @@ ChessboardTab::ChessboardTab()
     m_board_state[0][0] = "bR"; m_board_state[0][1] = "bN"; m_board_state[0][4] = "bK"; m_board_state[0][3] = "bQ"; m_board_state[0][2] = "bB"; m_board_state[0][5] = "bB"; m_board_state[0][6] = "bN"; m_board_state[0][7] = "bR";
 
 
-    m_scrolled_window.set_child(m_list_box);
+    m_scrolled_window.set_child(m_grid);
     m_scrolled_window.set_vexpand(true);
     m_scrolled_window.set_hexpand(false);
     // m_scrolled_window.set_valign(Gtk::Align::START);
@@ -45,20 +45,26 @@ ChessboardTab::ChessboardTab()
     m_scrolled_window.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
     append(m_scrolled_window);
 
-    for (int i = 1; i <= 100; ++i) {
-        // Create a managed label for each move line
-        std::string move_text = std::to_string(i) + ". e4 e5";
-        auto row_label = Gtk::make_managed<Gtk::Label>(move_text);
+
+
+    m_grid.set_row_spacing(8);
+    m_grid.set_column_spacing(12);
+    for (int i = 1; i <= 50; ++i) {
+        auto number_label = Gtk::make_managed<Gtk::Label>(std::to_string(i) + ".");
+        auto white_label  = Gtk::make_managed<Gtk::Label>("e4");
+        auto black_label  = Gtk::make_managed<Gtk::Label>("e5");
+
+        number_label->set_halign(Gtk::Align::START);
+        white_label->set_halign(Gtk::Align::START);
+        black_label->set_halign(Gtk::Align::START);
+
+        m_grid.attach(*number_label, 0, i - 1);
+        m_grid.attach(*white_label,  1, i - 1);
+        m_grid.attach(*black_label,  2, i - 1);
         
-        // Left-align text and add minor padding for aesthetics
-        row_label->set_halign(Gtk::Align::START);
-        row_label->set_margin_start(8);
-        row_label->set_margin_top(4);
-        row_label->set_margin_bottom(4);
-
-        m_list_box.append(*row_label);
-
     }
+
+    m_scrolled_window.set_child(m_grid); 
 
     auto click_gesture = Gtk::GestureClick::create();
     click_gesture->signal_pressed().connect(sigc::mem_fun(*this, &ChessboardTab::mouse_clicked));
