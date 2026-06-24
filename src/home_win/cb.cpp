@@ -110,7 +110,7 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
         m_select_col = real_location_x;
     } else if (m_board_state[real_location_x][real_location_y].empty()) {
         //just for test
-        std::cout << "Selected an empty square: (" << real_location_x << ", " << real_location_y << ") with piece " << m_board_state[m_select_row][m_select_col] << std::endl;
+        std::cout << "Selected an empty square: (" << real_location_x << ", " << real_location_y << ") with piece "  << std::endl;
 
     }
 
