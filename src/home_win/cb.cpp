@@ -1,6 +1,9 @@
 #include "cb.h"
+#include "chess_logic_rs.h"
 #include <algorithm>
 #include <iostream>
+
+
 
 
 ChessboardTab::ChessboardTab() 
@@ -28,9 +31,37 @@ ChessboardTab::ChessboardTab()
         }
     }
 
-    m_board_state[0][0] = "bR"; m_board_state[0][1] = "bN"; m_board_state[0][4] = "bK"; m_board_state[0][3] = "bQ"; m_board_state[0][2] = "bB"; m_board_state[0][5] = "bB"; m_board_state[0][6] = "bN"; m_board_state[0][7] = "bR";
+    // m_board_state[0][0] = "bR"; m_board_state[0][1] = "bN"; m_board_state[0][4] = "bK"; m_board_state[0][3] = "bQ"; m_board_state[0][2] = "bB"; m_board_state[0][5] = "bB"; m_board_state[0][6] = "bN"; m_board_state[0][7] = "bR";
+    // std::string m_board_state[8][8];
+    
+    std::string fen_begin = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2";
+    std::vector<uint8_t> board_buffer(128);
+
+    int32_t result = get_board_array(
+        fen_begin.c_str(),
+        board_buffer.data(),
+        board_buffer.size()
+    );
 
 
+    if (result == 0) { // the function in rust return 0 or -1
+        for (int row_index = 0; row_index < 8; ++row_index) {
+
+            for (int col_index = 0; col_index < 8; ++col_index) {
+                size_t idx = (row_index*8+col_index)*2;
+                char color_of_piece = static_cast<char>(board_buffer[idx]);
+                char role_of_piece = static_cast<char>(board_buffer[idx + 1]);
+                m_board_state[row_index][col_index] = std::string{color_of_piece, role_of_piece};
+                
+
+            }
+        }
+    } else {
+
+        std::cerr << "failed with code:  " << result << std::endl;
+    }
+
+    std::cout<< m_board_state[0][3]  << std::endl;
     m_scrolled_window.set_child(m_grid);
     m_scrolled_window.set_vexpand(true);
     m_scrolled_window.set_hexpand(false);
@@ -73,8 +104,10 @@ ChessboardTab::ChessboardTab()
 }
 
 
-void ChessboardTab::mouse_clicked(int button, int x, int y) {
 
+
+
+void ChessboardTab::mouse_clicked(int button, int x, int y) {
 
     int width  = m_drawing_area.get_width();
     int height = m_drawing_area.get_height();

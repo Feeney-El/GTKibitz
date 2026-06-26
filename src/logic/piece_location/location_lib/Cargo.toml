@@ -3,5 +3,9 @@ name = "location_lib"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+name = "chess_engine"
+crate-type = ["staticlib"]
+
 [dependencies]
 shakmaty = "0.30.1"
