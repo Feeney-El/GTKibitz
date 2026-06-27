@@ -143,14 +143,17 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
         // Clicked the same square again — deselect
         m_select_row = -1;
         m_select_col = -1;
-    } else if (!m_board_state[real_location_y][real_location_x].empty()) {
+    } else if ( m_board_state[real_location_y][real_location_x] != "  " ) {
         // Select this square (it has a piece)
+        std::cout << "Selected square: (" << real_location_x << ", " << real_location_y << ") with piece "  << std::endl;
+
         m_select_row = real_location_y;
         m_select_col = real_location_x;
-    } else if (m_board_state[real_location_x][real_location_y].empty()) {
+    } else if ( m_board_state[real_location_y][real_location_x] == "  ") {
         //just for test
-        std::cout << "Selected an empty square: (" << real_location_x << ", " << real_location_y << ") with piece "  << std::endl;
-
+        std::cout << "Selected square: (" << real_location_x << ", " << real_location_y << ") without piece "  << std::endl;
+        m_select_row = real_location_y;
+        m_select_col = real_location_x;
     }
 
     m_drawing_area.queue_draw(); // Request a redraw after the click event
@@ -209,14 +212,29 @@ void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, 
 
 
     if (m_select_row >= 0 && m_select_col >= 0 && m_select_row < 8 && m_select_col < 8) {
-        cr->save();
-        cr->set_source_rgba(0.0, 1.0, 0.0, 0.2); // Green with some transparency
-        cr->rectangle(m_select_col * (m_board_surface->get_width() / 8.0), 
-                      m_select_row * (m_board_surface->get_height() / 8.0), 
-                      m_board_surface->get_width() / 8.0, 
-                      m_board_surface->get_height() / 8.0);
-        cr->fill();
-        cr->restore();
+
+        if ( m_board_state[m_select_row][m_select_col] != "  " ) {
+            cr->save();
+            cr->set_source_rgba(0.0, 1.0, 0.0, 0.2); // Green with some transparency
+            cr->rectangle(m_select_col * (m_board_surface->get_width() / 8.0), 
+                        m_select_row * (m_board_surface->get_height() / 8.0), 
+                        m_board_surface->get_width() / 8.0, 
+                        m_board_surface->get_height() / 8.0);
+            cr->fill();
+            cr->restore();
+
+        } else {
+
+            cr -> save();
+            cr->set_source_rgba(0.0, 0.0, 0.0, 0.08);    //show a gray square
+            cr->rectangle(m_select_col * (m_board_surface->get_width() / 8.0), 
+                        m_select_row * (m_board_surface->get_height() / 8.0), 
+                        m_board_surface->get_width() / 8.0, 
+                        m_board_surface->get_height() / 8.0);
+            cr->fill();
+            cr->restore();
+
+        }
     }
 
 
