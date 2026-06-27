@@ -5,3 +5,4 @@ src/logic/piece_location/FEN2location/target/
 src/logic/piece_location/location_lib/target/
 .DS_Store
 compile_commands.json
+src/logic/piece_location/FEN2location/Cargo.toml
