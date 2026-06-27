@@ -1,7 +1,6 @@
-use shakmaty::{Board, CastlingMode, Chess, Color, Piece, Position, Role};
+use shakmaty::{Board, CastlingMode, Chess, Color, Position, Role, MoveList};
 use shakmaty::fen::Fen;
 use std::os::raw::c_char;
-use std::ffi::CString;
 
 
 pub fn add(left: u64, right: u64) -> u64 {
@@ -21,6 +20,9 @@ fn piece_code(color: Color, role: Role) -> [u8; 2] {
     };
     [color_char, role_char]
 }
+
+
+
 
 
 #[unsafe(no_mangle)]
@@ -90,6 +92,37 @@ pub extern "C" fn get_board_array(fen_ptr: *const c_char, out_buffer: *mut u8, b
 
 
 }
+
+
+
+
+fn valid_movement_list(fen_str: &str) -> MoveList {
+    let fen: Fen = fen_str.parse().expect("Failed to parse FEN");
+    let pos: Chess = fen.into_position( CastlingMode::Standard).expect("Failed to generate position new!");
+
+    pos.legal_moves()
+}
+
+pub extern "C" fn generate_valid_move(fen_ptr: *const c_char, out_buffer: *mut vec![]) -> i32 {
+
+
+
+
+    0
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
