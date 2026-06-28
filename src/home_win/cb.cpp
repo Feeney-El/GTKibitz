@@ -132,8 +132,8 @@ void ChessboardTab::on_flip_button_clicked() {
 }
 
 std::string ChessboardTab::logical_to_algebraic(int row, int col) const {
-    char file_char = 'a' + row;       // col 0 -> 'a', col 7 -> 'h'
-    char rank_char = '8' - col;       // row 0 -> '8', row 7 -> '1'
+    char file_char = 'a' + col;       // col 0 -> 'a', col 7 -> 'h'
+    char rank_char = '8' - row;       // row 0 -> '8', row 7 -> '1'
     return std::string{file_char, rank_char};
 }
 
@@ -179,28 +179,37 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
         return;
     } 
 
-    if (real_location_y == m_select_row && real_location_x == m_select_col) {
+
+
+    int visual_x = static_cast<int>(std::floor((x - top_left_x) / one_square_length));
+    int visual_y = static_cast<int>(std::floor((y - top_left_y) / one_square_length));
+
+    if (visual_x < 0 || visual_x > 7 || visual_y < 0 || visual_y > 7) {
+        m_select_row = -1;
+        m_select_col = -1;
+        m_drawing_area.queue_draw();
+        return;
+    }
+
+    auto [logical_row, logical_col] = visual_to_logical(visual_y, visual_x);
+
+    if (logical_row == m_select_row && logical_col == m_select_col) {
         // Clicked the same square again — deselect
         m_select_row = -1;
         m_select_col = -1;
-    } else if ( m_board_state[real_location_y][real_location_x] != "  " ) {
-        // Select this square (it has a piece)
-        std::cout << "Selected square: (" << real_location_x << ", " << real_location_y << ") with piece "  << std::endl;
-
-        auto [logical_row, logical_col] = visual_to_logical(real_location_x, real_location_y);
-        std::cout << "Algebraic position: " << logical_to_algebraic(logical_row, logical_col) << std::endl;
-
-
-        m_select_row = real_location_y;
-        m_select_col = real_location_x;
-    } else if ( m_board_state[real_location_y][real_location_x] == "  ") {
-        //just for test
-        std::cout << "Selected square: (" << real_location_x << ", " << real_location_y << ") without piece "  << std::endl;
-        m_select_row = real_location_y;
-        m_select_col = real_location_x;
+    } else if (m_board_state[logical_row][logical_col] != "  ") {
+        std::cout << "Selected square: " << logical_to_algebraic(logical_row, logical_col) 
+                   << " with piece" << std::endl;
+        m_select_row = logical_row;
+        m_select_col = logical_col;
+    } else {
+        std::cout << "Selected square: " << logical_to_algebraic(logical_row, logical_col) 
+                   << " without piece" << std::endl;
+        m_select_row = logical_row;
+        m_select_col = logical_col;
     }
 
-    m_drawing_area.queue_draw(); // Request a redraw after the click event
+    m_drawing_area.queue_draw();
 }
 
 
@@ -257,11 +266,14 @@ void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, 
 
     if (m_select_row >= 0 && m_select_col >= 0 && m_select_row < 8 && m_select_col < 8) {
 
+        auto [highlight_visual_row, highlight_visual_col] = visual_to_logical(m_select_row, m_select_col);
+
+
         if ( m_board_state[m_select_row][m_select_col] != "  " ) {
             cr->save();
             cr->set_source_rgba(0.0, 1.0, 0.0, 0.2); // Green with some transparency
-            cr->rectangle(m_select_col * (m_board_surface->get_width() / 8.0), 
-                        m_select_row * (m_board_surface->get_height() / 8.0), 
+            cr->rectangle(highlight_visual_col * (m_board_surface->get_width() / 8.0), 
+                        highlight_visual_row * (m_board_surface->get_height() / 8.0), 
                         m_board_surface->get_width() / 8.0, 
                         m_board_surface->get_height() / 8.0);
             cr->fill();
@@ -271,8 +283,8 @@ void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, 
 
             cr -> save();
             cr->set_source_rgba(0.0, 0.0, 0.0, 0.08);    //show a gray square
-            cr->rectangle(m_select_col * (m_board_surface->get_width() / 8.0), 
-                        m_select_row * (m_board_surface->get_height() / 8.0), 
+            cr->rectangle(highlight_visual_col * (m_board_surface->get_width() / 8.0), 
+                        highlight_visual_row * (m_board_surface->get_height() / 8.0), 
                         m_board_surface->get_width() / 8.0, 
                         m_board_surface->get_height() / 8.0);
             cr->fill();
