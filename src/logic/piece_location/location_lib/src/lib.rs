@@ -122,23 +122,9 @@ pub extern "C" fn generate_valid_move(
     };
 
     let moves = valid_movement_list(fen_str);
-    print!("{:?}", moves);
+    println!("{:?}", moves);
     0
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 

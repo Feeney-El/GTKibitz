@@ -20,7 +20,7 @@ ChessboardTab::ChessboardTab()
 
     }
     m_drawing_area.set_draw_func(sigc::mem_fun(*this, &ChessboardTab::on_draw));
-    append(m_drawing_area);
+    // append(m_drawing_area);
 
 
     load_pieces();
@@ -60,6 +60,24 @@ ChessboardTab::ChessboardTab()
 
         std::cerr << "failed with code:  " << result << std::endl;
     }
+
+
+    m_flip_icon.set("static/button/flip.png"); // your SVG path
+    m_flip_icon.set_pixel_size(24); // resize the icon to 24x24
+
+    m_flip_button.set_child(m_flip_icon);
+    m_flip_button.set_tooltip_text("Flip the board");
+    m_flip_button.set_halign(Gtk::Align::CENTER); // center it under the board
+    m_flip_button.signal_clicked().connect(sigc::mem_fun(*this, &ChessboardTab::on_flip_button_clicked));
+
+    // Build the vertical column: drawing area on top, button below
+    m_board_column.append(m_drawing_area);
+    m_board_column.append(m_flip_button);
+    m_board_column.set_vexpand(true);
+
+
+    // Add the whole column (instead of appending m_drawing_area directly to `this`)
+    append(m_board_column);
 
     std::cout<< m_board_state[0][3]  << std::endl;
     m_scrolled_window.set_child(m_grid);
@@ -105,6 +123,28 @@ ChessboardTab::ChessboardTab()
 
 
 
+void ChessboardTab::on_flip_button_clicked() {
+    m_is_flipped = !m_is_flipped;
+    m_select_row = -1;
+    m_select_col = -1;
+    m_drawing_area.queue_draw(); // Request a redraw after flipping
+    std::cout << "Board flipped: " << (m_is_flipped ? "Yes" : "No") << std::endl;
+}
+
+std::string ChessboardTab::logical_to_algebraic(int row, int col) const {
+    char file_char = 'a' + row;       // col 0 -> 'a', col 7 -> 'h'
+    char rank_char = '8' - col;       // row 0 -> '8', row 7 -> '1'
+    return std::string{file_char, rank_char};
+}
+
+std::pair<int, int> ChessboardTab::visual_to_logical(int visual_row, int visual_col) const {
+    if (m_is_flipped) {
+        return { 7 - visual_row, 7 - visual_col };
+    }
+    return { visual_row, visual_col };
+}
+
+
 
 
 void ChessboardTab::mouse_clicked(int button, int x, int y) {
@@ -135,7 +175,7 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
     // TOP LEFT AS 0,0
     if ( real_location_x < 0 || real_location_x > 7 || real_location_y < 0 || real_location_y > 7) {
         m_select_row = -1;
-        m_select_col = -1;
+        m_select_col = -1;   // these are logic selection, not visual selection
         return;
     } 
 
@@ -146,6 +186,10 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
     } else if ( m_board_state[real_location_y][real_location_x] != "  " ) {
         // Select this square (it has a piece)
         std::cout << "Selected square: (" << real_location_x << ", " << real_location_y << ") with piece "  << std::endl;
+
+        auto [logical_row, logical_col] = visual_to_logical(real_location_x, real_location_y);
+        std::cout << "Algebraic position: " << logical_to_algebraic(logical_row, logical_col) << std::endl;
+
 
         m_select_row = real_location_y;
         m_select_col = real_location_x;
@@ -245,28 +289,27 @@ void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, 
 
 
     if (scaled_result > 0.0) {
-        for (int row = 0; row < 8; ++row) {
-            for (int col = 0; col < 8; ++col) {
-                std::string piece_code = m_board_state[row][col];
-                
+
+        for (int visual_row = 0; visual_row < 8; ++visual_row) {
+            for (int visual_col = 0; visual_col < 8; ++visual_col) {
+                auto [logical_row, logical_col] = visual_to_logical(visual_row, visual_col);
+                std::string piece_code = m_board_state[logical_row][logical_col];
+
                 if (piece_code.empty()) continue;
 
                 auto it = m_pieces.find(piece_code);
-
                 if (it != m_pieces.end() && it->second) {
                     auto texture = it->second;
 
                     cr->save();
-                    
-                    double pos_x = col * square_width;
-                    double pos_y = row * square_height;
+
+                    double pos_x = visual_col * square_width;   // drawing position stays VISUAL
+                    double pos_y = visual_row * square_height;
                     cr->translate(pos_x, pos_y);
 
                     double piece_scale_x = square_width / texture->get_width();
                     double piece_scale_y = square_height / texture->get_height();
                     cr->scale(piece_scale_x, piece_scale_y);
-
-
 
                     GdkPixbuf* raw = gdk_pixbuf_get_from_texture(texture->gobj());
                     if (raw) {
@@ -274,10 +317,8 @@ void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, 
                         Gdk::Cairo::set_source_pixbuf(cr, pixbuf, 0, 0);
                     }
 
-
                     cr->paint();
-
-                    cr->restore(); // Restore square location translation
+                    cr->restore();
                 }
             }
         }
