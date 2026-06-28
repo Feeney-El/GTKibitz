@@ -103,11 +103,26 @@ fn valid_movement_list(fen_str: &str) -> MoveList {
     pos.legal_moves()
 }
 
-pub extern "C" fn generate_valid_move(fen_ptr: *const c_char, out_buffer: *mut vec![]) -> i32 {
+pub extern "C" fn generate_valid_move(
+    fen_ptr: *const c_char,
+    out_buffer: *mut c_char,
+    buffer_size: usize,
+) -> i32 {
 
 
+    if fen_ptr.is_null() || out_buffer.is_null() {
+        return -1; // Error: Null pointer provided
+    }
 
+    let fen_str = unsafe {
+        match std::ffi::CStr::from_ptr(fen_ptr).to_str() {
+            Ok(s) => s,
+            Err(_) => return -1,
+        }
+    };
 
+    let moves = valid_movement_list(fen_str);
+    print!("{:?}", moves);
     0
 }
 
@@ -163,5 +178,26 @@ mod tests {
         let idx = (7 * 8 + 4) * 2;
         assert_eq!(buffer[idx], b'w');
         assert_eq!(buffer[idx + 1], b'K');
+
+
     }
+
+
+
+    #[test]
+    fn test_generate_valid_move() {
+        let fen = CString::new("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2").unwrap();
+        let mut out_buffer: Vec<i8> = vec![0i8; 256 * 3];
+        let buffer_size = out_buffer.len();
+
+        let result_2 = generate_valid_move(fen.as_ptr(), out_buffer.as_mut_ptr(), buffer_size);
+
+        println!("result_2 = {}", result_2);
 }
+}
+
+
+
+
+
+
