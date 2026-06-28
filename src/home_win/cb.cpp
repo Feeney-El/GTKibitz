@@ -62,7 +62,7 @@ ChessboardTab::ChessboardTab()
     }
 
 
-    m_flip_icon.set("static/button/flip.png"); // your SVG path
+    m_flip_icon.set("static/button/flipping.png"); // your SVG path
     m_flip_icon.set_pixel_size(24); // resize the icon to 24x24
 
     m_flip_button.set_child(m_flip_icon);
