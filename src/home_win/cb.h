@@ -6,7 +6,7 @@
 #include <string>
 
 
-class ChessboardTab : public Gtk::Box  {
+class ChessboardTab : public Gtk::Paned  {
 
 public:
     ChessboardTab();
