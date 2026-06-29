@@ -88,7 +88,7 @@ ChessboardTab::ChessboardTab()
     
     m_drawing_area.set_hexpand(true);
     m_drawing_area.set_vexpand(true);
-    m_drawing_area.set_size_request(400, 400);
+    m_drawing_area.set_size_request(300, 300);
     
     m_scrolled_window.set_size_request(220, 400);        
     m_scrolled_window.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
