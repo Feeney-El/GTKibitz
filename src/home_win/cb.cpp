@@ -293,7 +293,7 @@ void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, 
         }
     }
 
-
+    // test main branch
     double board_width = m_board_surface->get_width();
     double board_height = m_board_surface->get_height();
     double square_width = board_width / 8.0;
