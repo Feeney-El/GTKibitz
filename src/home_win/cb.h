@@ -14,12 +14,11 @@ public:
 
 
 protected:
-
+    Gtk::Paned m_inner_vertical_pane{Gtk::Orientation::HORIZONTAL};
     Gtk::DrawingArea m_drawing_area;
     Gtk::ScrolledWindow m_scrolled_window;
     Gtk::ListBox m_list_box;
     Gtk::Image m_flip_icon;
-    Gtk::Box m_board_column{Gtk::Orientation::VERTICAL, 1};   // board and its buttons
 
     Gtk::Button m_flip_button;
 

@@ -4,7 +4,7 @@
 #include <iostream>
 
 ChessboardTab::ChessboardTab() 
-    : Gtk::Paned(Gtk::Orientation::HORIZONTAL) // Inherit from Gtk::Paned instead of Gtk::Box
+    : Gtk::Paned(Gtk::Orientation::VERTICAL) // Inherit from Gtk::Paned instead of Gtk::Box
 {
     set_margin(10);
     set_wide_handle(true); // Makes the divider line easier to grab and drag
@@ -56,14 +56,17 @@ ChessboardTab::ChessboardTab()
     m_flip_button.signal_clicked().connect(sigc::mem_fun(*this, &ChessboardTab::on_flip_button_clicked));
 
     // Build the vertical column: drawing area on top, flip button below
-    m_board_column.append(m_drawing_area);
-    m_board_column.append(m_flip_button);
-    m_board_column.set_vexpand(true);
+    // m_board_column.append(m_drawing_area);
+    // m_board_column.append(m_flip_button);
+    // m_board_column.set_vexpand(true);
+    m_inner_vertical_pane.set_start_child(m_drawing_area);
+
+    m_inner_vertical_pane.set_end_child(m_flip_button);
 
     // Set the left (start) child of the pane
-    set_start_child(m_board_column);
-    set_resize_start_child(true);   // Expand/shrink when the window is resized
-    set_shrink_start_child(false);  // Prevent shrinking below the minimum size request
+    set_start_child(m_inner_vertical_pane);
+    m_inner_vertical_pane.set_resize_start_child(true);   // Expand/shrink when the window is resized
+    m_inner_vertical_pane.set_shrink_start_child(false);  // Prevent shrinking below the minimum size request
 
     std::cout << m_board_state[0][3] << std::endl;
     
@@ -83,7 +86,7 @@ ChessboardTab::ChessboardTab()
         m_grid.attach(*black_label,  2, i - 1);
     }
 
-    m_scrolled_window.set_child(m_grid); 
+    m_scrolled_window.set_child(m_grid);
     m_scrolled_window.set_vexpand(true);
     m_scrolled_window.set_hexpand(false);
     
@@ -91,7 +94,7 @@ ChessboardTab::ChessboardTab()
     m_drawing_area.set_vexpand(true);
     m_drawing_area.set_size_request(300, 300);
     
-    m_scrolled_window.set_size_request(220, 400);        
+    m_scrolled_window.set_size_request(120, 100);        
     m_scrolled_window.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
     
     // Set the right (end) child of the pane
