@@ -1,6 +1,9 @@
 #pragma once
 #include <gtkmm.h>
 #include <gdkmm/texture.h>
+#include <gtkmm/enums.h>
+#include <gtkmm/label.h>
+#include <gtkmm/paned.h>
 #include <map>
 #include <gtkmm/drawingarea.h>
 #include <string>
@@ -14,13 +17,23 @@ public:
 
 
 protected:
+
+    Gtk::PopoverMenuBar m_menubar;
+    
     Gtk::Paned m_inner_vertical_pane{Gtk::Orientation::HORIZONTAL};
     Gtk::DrawingArea m_drawing_area;
     Gtk::ScrolledWindow m_scrolled_window;
     Gtk::ListBox m_list_box;
     Gtk::Image m_flip_icon;
+    Gtk::Paned functional_region{Gtk::Orientation::VERTICAL};
+    Gtk::Paned setup_region{Gtk::Orientation::HORIZONTAL};
 
     Gtk::Button m_flip_button;
+
+
+
+    Gtk::Label test1;
+    Gtk::Label test2;
 
     std::map<std::string, Glib::RefPtr<Gdk::Texture>> m_pieces;
 

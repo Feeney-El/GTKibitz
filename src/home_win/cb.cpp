@@ -59,9 +59,28 @@ ChessboardTab::ChessboardTab()
     // m_board_column.append(m_drawing_area);
     // m_board_column.append(m_flip_button);
     // m_board_column.set_vexpand(true);
-    m_inner_vertical_pane.set_start_child(m_drawing_area);
 
-    m_inner_vertical_pane.set_end_child(m_flip_button);
+
+
+
+
+    m_inner_vertical_pane.set_start_child(m_drawing_area);
+    m_inner_vertical_pane.set_end_child(functional_region);
+
+    m_flip_button.set_halign(Gtk::Align::CENTER); 
+    m_flip_button.set_valign(Gtk::Align::CENTER); 
+
+    m_flip_button.set_margin(2);
+    functional_region.set_start_child(m_flip_button);
+    functional_region.set_end_child(setup_region);
+
+    setup_region.set_start_child(test1);
+    setup_region.set_end_child(test2);
+
+
+    test1.set_text("123");
+    test2.set_text("234234");
+
 
     // Set the left (start) child of the pane
     set_start_child(m_inner_vertical_pane);
