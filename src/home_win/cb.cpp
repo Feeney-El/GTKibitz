@@ -89,10 +89,12 @@ ChessboardTab::ChessboardTab()
     m_button_box.set_halign(Gtk::Align::CENTER);
     m_button_box.set_valign(Gtk::Align::CENTER);
 
+    m_button_box.set_size_request(-1, 20); // Set minimum height to 60px
     m_flip_button.set_margin(2);
+    m_button_box.set_vexpand(false);
     functional_region.set_start_child(m_button_box);
     functional_region.set_end_child(setup_region);
-
+    functional_region.set_vexpand(false);
     setup_region.set_start_child(test1);
     setup_region.set_end_child(test2);
 
