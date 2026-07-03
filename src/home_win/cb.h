@@ -1,7 +1,9 @@
 #pragma once
 #include <gtkmm.h>
 #include <gdkmm/texture.h>
+#include <gtkmm/button.h>
 #include <gtkmm/enums.h>
+#include <gtkmm/image.h>
 #include <gtkmm/label.h>
 #include <gtkmm/paned.h>
 #include <map>
@@ -28,8 +30,13 @@ protected:
     Gtk::Paned functional_region{Gtk::Orientation::VERTICAL};
     Gtk::Paned setup_region{Gtk::Orientation::HORIZONTAL};
 
-    Gtk::Button m_flip_button;
 
+    Gtk::Box m_button_box{Gtk::Orientation::HORIZONTAL, 5};
+    Gtk::Button m_flip_button;
+    Gtk::Image m_goback_icon;
+    Gtk::Button m_goback_button;
+    Gtk::Image m_hint_icon;
+    Gtk::Button m_hint_button;
 
 
     Gtk::Label test1;

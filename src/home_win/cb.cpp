@@ -47,12 +47,12 @@ ChessboardTab::ChessboardTab()
         std::cerr << "failed with code:  " << result << std::endl;
     }
 
-    m_flip_icon.set("static/button/flipping.png"); 
-    m_flip_icon.set_pixel_size(24); 
+    m_flip_icon.set("static/button/swap_vert_24dp_000000_FILL0_wght400_GRAD0_opsz24.png"); 
+    m_flip_icon.set_pixel_size(20); 
 
     m_flip_button.set_child(m_flip_icon);
     m_flip_button.set_tooltip_text("Flip the board");
-    m_flip_button.set_halign(Gtk::Align::CENTER); 
+    // m_flip_button.set_halign(Gtk::Align::CENTER); 
     m_flip_button.signal_clicked().connect(sigc::mem_fun(*this, &ChessboardTab::on_flip_button_clicked));
 
     // Build the vertical column: drawing area on top, flip button below
@@ -60,8 +60,19 @@ ChessboardTab::ChessboardTab()
     // m_board_column.append(m_flip_button);
     // m_board_column.set_vexpand(true);
 
+    m_goback_icon.set("static/button/undo_24dp_000000_FILL0_wght400_GRAD0_opsz24.png");
+    m_goback_icon.set_pixel_size(20);
+    m_goback_button.set_child(m_goback_icon);
+    m_goback_button.set_tooltip_markup("back to last move");
+    m_goback_button.set_halign(Gtk::Align::CENTER); 
+    m_goback_button.set_valign(Gtk::Align::CENTER); 
 
-
+    m_hint_icon.set("static/button/lightbulb_24dp_000000_FILL0_wght400_GRAD0_opsz24.png");
+    m_hint_icon.set_pixel_size(20);
+    m_hint_button.set_child(m_hint_icon);
+    m_hint_button.set_tooltip_markup("hint");
+    m_hint_button.set_halign(Gtk::Align::CENTER); 
+    m_hint_button.set_valign(Gtk::Align::CENTER); 
 
 
     m_inner_vertical_pane.set_start_child(m_drawing_area);
@@ -70,8 +81,16 @@ ChessboardTab::ChessboardTab()
     m_flip_button.set_halign(Gtk::Align::CENTER); 
     m_flip_button.set_valign(Gtk::Align::CENTER); 
 
+    m_button_box.append(m_flip_button);
+    m_button_box.append(m_goback_button);
+    m_button_box.append(m_hint_button);
+
+    // Optional: Center the box itself if you don't want it stretching
+    m_button_box.set_halign(Gtk::Align::CENTER);
+    m_button_box.set_valign(Gtk::Align::CENTER);
+
     m_flip_button.set_margin(2);
-    functional_region.set_start_child(m_flip_button);
+    functional_region.set_start_child(m_button_box);
     functional_region.set_end_child(setup_region);
 
     setup_region.set_start_child(test1);
