@@ -95,11 +95,40 @@ ChessboardTab::ChessboardTab()
     functional_region.set_start_child(m_button_box);
     functional_region.set_end_child(setup_region);
     functional_region.set_vexpand(false);
-    setup_region.set_start_child(test1);
+
+
+    m_black_role.set_text("Black Player:");
+    
+    // Optional: Center the box so it looks nice in the pane
+    m_black_setup.set_halign(Gtk::Align::CENTER);
+    m_black_setup.set_valign(Gtk::Align::CENTER);
+
+    // 2. Append the label FIRST, then the dropdown
+    m_black_setup.append(m_black_role);
+    m_black_setup.append(m_drop_down);
+
+    // 3. Add the box to the setup region (pane)
+    setup_region.set_start_child(m_black_setup);
     setup_region.set_end_child(test2);
+    m_black_setup.append(m_drop_down);
+    setup_region.set_start_child(m_black_setup);
+    setup_region.set_end_child(test2);
+    m_string_list = Gtk::StringList::create({"engine", "human"});
+
+    m_string_list->append("Spectator");
+
+    m_drop_down.set_model(m_string_list);
+
+    m_drop_down.property_selected().signal_changed().connect([this]() {
+        guint selected_index = m_drop_down.get_selected();
+        
+        Glib::ustring selected_text = m_string_list->get_string(selected_index);
+        
+        std::cout << "Selected color: " << selected_text << std::endl;
+    });
 
 
-    test1.set_text("123");
+    // test1.set_text("123");
     test2.set_text("234234");
 
 
