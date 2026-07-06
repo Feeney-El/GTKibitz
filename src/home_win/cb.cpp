@@ -1,6 +1,7 @@
 #include "cb.h"
 #include "chess_logic_rs.h"
 #include <algorithm>
+#include <gtkmm/stringlist.h>
 #include <iostream>
 
 ChessboardTab::ChessboardTab() 
@@ -99,20 +100,14 @@ ChessboardTab::ChessboardTab()
 
     m_black_role.set_text("Black Player:");
     
-    // Optional: Center the box so it looks nice in the pane
-    m_black_setup.set_halign(Gtk::Align::CENTER);
-    m_black_setup.set_valign(Gtk::Align::CENTER);
 
-    // 2. Append the label FIRST, then the dropdown
-    m_black_setup.append(m_black_role);
-    m_black_setup.append(m_drop_down);
+
+    m_black_setup_grid.attach(m_black_role, 0, 0);
+    m_black_setup_grid.attach(m_drop_down, 1, 0);
 
     // 3. Add the box to the setup region (pane)
-    setup_region.set_start_child(m_black_setup);
-    setup_region.set_end_child(test2);
-    m_black_setup.append(m_drop_down);
-    setup_region.set_start_child(m_black_setup);
-    setup_region.set_end_child(test2);
+    setup_region.set_start_child(m_black_setup_grid);
+
     m_string_list = Gtk::StringList::create({"engine", "human"});
 
     m_string_list->append("Spectator");
@@ -128,10 +123,24 @@ ChessboardTab::ChessboardTab()
     });
 
 
-    // test1.set_text("123");
-    test2.set_text("234234");
+    m_white_role.set_text("234234");
+    m_white_setup_grid.attach(m_white_role, 0, 0);
+    m_string_list_white = Gtk::StringList::create( { "engine", "human" });
+    m_drop_down_white.set_model(m_string_list_white);
+    m_drop_down_white.property_selected().signal_changed().connect([this]() {
+    guint selected_index = m_drop_down.get_selected();
+    
+    Glib::ustring selected_text = m_string_list->get_string(selected_index);
+    
+    std::cout << "Selected color: " << selected_text << std::endl;
+    });
+    
+    m_white_setup_grid.attach(m_drop_down_white, 1, 0);
+    setup_region.set_end_child(m_white_setup_grid);
 
 
+
+    // will reconstruct in future, but for now just set the text to "234234" and m_grid
     // Set the left (start) child of the pane
     set_start_child(m_inner_vertical_pane);
     m_inner_vertical_pane.set_resize_start_child(true);   // Expand/shrink when the window is resized

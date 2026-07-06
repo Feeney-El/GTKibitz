@@ -3,7 +3,9 @@
 #include <gdkmm/texture.h>
 #include <gtkmm/button.h>
 #include <gtkmm/combobox.h>
+#include <gtkmm/dropdown.h>
 #include <gtkmm/enums.h>
+#include <gtkmm/grid.h>
 #include <gtkmm/image.h>
 #include <gtkmm/label.h>
 #include <gtkmm/paned.h>
@@ -39,13 +41,20 @@ protected:
     Gtk::Image m_hint_icon;
     Gtk::Button m_hint_button;
 
-    Gtk::Box m_black_setup;
+    Gtk::Grid m_black_setup_grid;
     Gtk::Label m_black_role;
 
     Gtk::DropDown m_drop_down;
     Glib::RefPtr<Gtk::StringList> m_string_list;    
 
-    Gtk::Label test2;
+    Gtk::Grid m_white_setup_grid;
+    Gtk::Label m_white_role;
+    Gtk::DropDown m_drop_down_white;
+    Glib::RefPtr<Gtk::StringList> m_string_list_white;    
+
+
+
+
 
     std::map<std::string, Glib::RefPtr<Gdk::Texture>> m_pieces;
 
