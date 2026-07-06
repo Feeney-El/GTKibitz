@@ -1,7 +1,6 @@
 [package]
-name = "FEN2location"
+name = "engine_communicate"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-shakmaty = "0.29.0"
