@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <gtkmm/stringlist.h>
 #include <iostream>
+#include <memory>
+#include <string>
+#include <utility>
 
 ChessboardTab::ChessboardTab() 
     : Gtk::Paned(Gtk::Orientation::VERTICAL) // Inherit from Gtk::Paned instead of Gtk::Box
@@ -26,7 +29,7 @@ ChessboardTab::ChessboardTab()
         }
     }
     
-    std::string fen_begin = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2";
+    fen_begin = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2";
     std::vector<uint8_t> board_buffer(128);
 
     int32_t result = get_board_array(
@@ -249,6 +252,27 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
                    << " with piece" << std::endl;
         m_select_row = logical_row;
         m_select_col = logical_col;
+        
+        m_valid_destinations = get_valid_moves(fen_begin, logical_to_algebraic(logical_row, logical_col));
+        const std::vector<std::string>& moves = get_valid_moves(fen_begin, logical_to_algebraic(logical_row, logical_col));
+        for (size_t i = 0; i < moves.size(); ++i) {
+            std::cout << moves[i];
+            if (i < moves.size() - 1) {
+                std::cout << " ";
+            } else {
+                std::cout << std::endl;
+            }    
+        }
+
+        for (size_t i = 0; i < moves.size(); ++i) {
+            std::pair<int, int> locate = algebraic_to_logical(moves[i]);
+            std::cout << "(" << locate.first << ", " << locate.second << ")\n";
+            if (i < moves.size() - 1) {
+                std::cout << " ";
+            }  
+        }     
+
+
     } else {
         std::cout << "Selected square: " << logical_to_algebraic(logical_row, logical_col) 
                    << " without piece" << std::endl;
@@ -272,6 +296,59 @@ void ChessboardTab::load_pieces() {
         }
     }
 }
+
+
+std::vector<std::string> ChessboardTab::get_valid_moves(const std::string& fen, const std::string& from_square) {
+    // 1. Check if the FEN is empty
+    // std::cout << "[DEBUG] FEN passed to C++: '" << fen << "'" << std::endl;
+
+    std::vector<char> buffer(4096, 0); 
+    int32_t result = generate_valid_move(fen.c_str(), buffer.data(), buffer.size());
+    
+    // 2. Check the code returned by Rust
+    // std::cout << "[DEBUG] Rust returned code: " << result << std::endl;
+    
+    std::vector<std::string> destinations;
+    
+    if (result == 0) {
+        // 3. Check the exact string in the buffer
+        // std::cout << "[DEBUG] Raw buffer content: '" << buffer.data() << "'" << std::endl;
+
+        std::string moves_str(buffer.data());
+        std::istringstream iss(moves_str);
+        std::string mv;
+        
+        // std::cout << "Valid moves for " << from_square << ": ";
+        bool has_moves = false;
+        while (iss >> mv) {
+
+            if (mv.size() >= 4 && mv.substr(0, 2) == from_square) {
+                // std::cout << mv << " ";
+                has_moves = true;
+                destinations.push_back(mv.substr(2, 2)); 
+                
+            }
+        }
+        
+        if (!has_moves) {
+            std::cout << "none";
+        }
+        std::cout << std::endl;
+        
+    } else {
+        std::cerr << "Failed to generate valid moves, code: " << result << std::endl;
+    }
+    return destinations;
+}
+
+std::pair<int, int> ChessboardTab::algebraic_to_logical(const std::string& sq) const {
+    if (sq.size() < 2) return {-1, -1};
+    int col = sq[0] - 'a';
+    int row = '8' - sq[1];
+    return {row, col};
+}
+
+
 
 void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height) {
     if (width <= 0 || height <= 0 || !m_board_surface) {
@@ -309,6 +386,27 @@ void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, 
         cr->fill();
         cr->restore();
     }
+
+    // create a circle in valid destinations
+    if (!m_valid_destinations.empty()) {
+        cr->save();
+        cr->set_source_rgba(0.0, 0.8, 0.15, 0.35); // Semi-transparent green
+        for (const auto& dest : m_valid_destinations) {
+            auto [dest_row, dest_col] = algebraic_to_logical(dest);
+            if (dest_row >= 0 && dest_row < 8 && dest_col >= 0 && dest_col < 8) {
+                auto [v_row, v_col] = visual_to_logical(dest_row, dest_col);
+                
+                // Draw a dot in the center of the target square
+                cr->arc((v_col + 0.5) * (m_board_surface->get_width() / 8.0),
+                        (v_row + 0.5) * (m_board_surface->get_height() / 8.0), 
+                        (m_board_surface->get_width() / 8.0) * 0.15, 
+                        0.0, 2.0 * 3.14159265);
+                cr->fill();
+            }
+        }
+        cr->restore();
+    }
+
 
     double board_width = m_board_surface->get_width();
     double board_height = m_board_surface->get_height();

@@ -74,7 +74,16 @@ protected:
     void on_flip_button_clicked();
     std::pair<int, int> visual_to_logical(int visual_row, int visual_col) const;
     std::string logical_to_algebraic(int row, int col) const;
+    std::vector<std::string> get_valid_moves(const std::string& fen, const std::string& from_square);
+    std::pair<int,int> algebraic_to_logical(const std::string& sq) const;
+
     bool m_is_flipped = false;    // white as bottom by default
+
+    // #####################
+    // used for valid moves
+    std::string fen_begin;                      // Keep track of the current FEN
+    std::vector<std::string> m_valid_destinations;  // Target squares for the selected piece
+    // #####################
 
 };
 

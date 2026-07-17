@@ -1,6 +1,8 @@
 use shakmaty::{Board, CastlingMode, Chess, Color, Position, Role, MoveList};
 use shakmaty::fen::Fen;
 use std::os::raw::c_char;
+use std::ffi::{CStr, CString};
+use shakmaty::uci::{UciMove};
 
 
 pub fn add(left: u64, right: u64) -> u64 {
@@ -87,7 +89,7 @@ pub extern "C" fn get_board_array(fen_ptr: *const c_char, out_buffer: *mut u8, b
     }
 
 
-
+    
     0
 
 
@@ -103,6 +105,7 @@ fn valid_movement_list(fen_str: &str) -> MoveList {
     pos.legal_moves()
 }
 
+#[unsafe(no_mangle)]
 pub extern "C" fn generate_valid_move(
     fen_ptr: *const c_char,
     out_buffer: *mut c_char,
@@ -110,19 +113,54 @@ pub extern "C" fn generate_valid_move(
 ) -> i32 {
 
 
-    if fen_ptr.is_null() || out_buffer.is_null() {
-        return -1; // Error: Null pointer provided
+    if fen_ptr.is_null() || out_buffer.is_null() || buffer_size == 0 {
+        return -1; // Error: Null pointer or empty buffer
     }
 
     let fen_str = unsafe {
-        match std::ffi::CStr::from_ptr(fen_ptr).to_str() {
+        match CStr::from_ptr(fen_ptr).to_str() {
             Ok(s) => s,
             Err(_) => return -1,
         }
     };
 
+    // 1. Get the list of legal moves
     let moves = valid_movement_list(fen_str);
-    println!("{:?}", moves);
+    // println!("Legal moves: {:?}", moves);
+
+    let moves_str = moves.iter()
+    .map(|m| UciMove::from_standard(m.clone()).to_string())
+    .collect::<Vec<String>>()
+    .join(" ");
+
+    // println!("Serialized moves: {:?}", moves_list);
+    // 3. Prepare the C-compatible string representation
+    // let c_str = match CString::new(moves_str) {
+    //     Ok(s) => s,
+    //     Err(_) => return -2, // Null byte found in the middle of the string
+    // };
+
+    // let bytes = c_str.as_bytes_with_nul();
+    // if bytes.len() > buffer_size {
+    //     return -3; // Output buffer is too small to fit the serialized list
+    // }
+
+    // // 4. Copy the serialized moves into the C++ buffer
+    // unsafe {
+    //     std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buffer as *mut u8, bytes.len());
+    // }
+    let c_str = match CString::new(moves_str) {
+        Ok(s) => s,
+        Err(_) => return -2,
+    };
+
+    let bytes = c_str.as_bytes_with_nul();
+    if bytes.len() > buffer_size {
+        return -3; // Buffer too small
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buffer as *mut u8, bytes.len());
+    }
     0
 }
 
