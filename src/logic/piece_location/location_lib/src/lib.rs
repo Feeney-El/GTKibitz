@@ -1,5 +1,5 @@
-use shakmaty::{Board, CastlingMode, Chess, Color, Position, Role, MoveList};
-use shakmaty::fen::Fen;
+use shakmaty::{Board, CastlingMode, Chess, Color, Position, Role, MoveList, EnPassantMode};
+use shakmaty::fen::{Fen, LossyFenError, LossyFenErrorKinds};
 use std::os::raw::c_char;
 use std::ffi::{CStr, CString};
 use shakmaty::uci::{UciMove};
@@ -128,10 +128,18 @@ pub extern "C" fn generate_valid_move(
     let moves = valid_movement_list(fen_str);
     // println!("Legal moves: {:?}", moves);
 
+    if cfg!(test) {
+        println!("This will ONLY print when running 'cargo test'");
+        println!("Legal moves: {:?}", moves);
+    }
     let moves_str = moves.iter()
-    .map(|m| UciMove::from_standard(m.clone()).to_string())
-    .collect::<Vec<String>>()
-    .join(" ");
+        .map(|m| UciMove::from_standard(m.clone()).to_string())
+        .collect::<Vec<String>>()
+        .join(" ");
+    
+    if cfg!(test) {
+        println!("{}", moves_str);
+    }
 
     // println!("Serialized moves: {:?}", moves_list);
     // 3. Prepare the C-compatible string representation
@@ -162,6 +170,94 @@ pub extern "C" fn generate_valid_move(
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buffer as *mut u8, bytes.len());
     }
     0
+}
+
+
+
+
+
+#[unsafe(no_mangle)]
+pub extern "C" fn play_move_and_get_fen(
+    fen_ptr: *const c_char,
+    uci_move_ptr: *const c_char,
+    out_buffer: *mut c_char,
+    buffer_size: usize,
+) -> i32 {
+    if fen_ptr.is_null() || uci_move_ptr.is_null() || out_buffer.is_null() || buffer_size == 0 {
+        return -1; // Null pointer or empty buffer
+    }
+
+    let fen_str = unsafe {
+        match CStr::from_ptr(fen_ptr).to_str() {
+            Ok(s) => s,
+            Err(_) => return -2,
+        }
+    };
+
+    let uci_move_str = unsafe {
+        match CStr::from_ptr(uci_move_ptr).to_str() {
+            Ok(s) => s,
+            Err(_) => return -3,
+        }
+    };
+
+    // 1. Parse the incoming FEN
+    let fen_in_rust: Fen = match fen_str.parse() {
+        Ok(fen) => fen,
+        Err(_) => return -4,
+    };
+
+    let pos: Chess = match fen_in_rust.into_position(CastlingMode::Standard) {
+        Ok(p) => p,
+        Err(_) => return -5,
+    };
+
+    // 2. Parse the UCI move string
+    let uci_move: UciMove = match uci_move_str.parse() {
+        Ok(m) => m,
+        Err(_) => return -6,
+    };
+
+    // 3. Resolve it to a standard move matching this position
+    let m = match uci_move.to_move(&pos) {
+        Ok(resolved_move) => resolved_move,
+        Err(err) => {
+            // Print the exact error, the FEN, and the attempted move to the console
+            println!("--- RUST FFI ERROR (-7) ---");
+            println!("Attempted Move: '{}'", uci_move_str);
+            println!("Current FEN: '{}'", fen_str);
+            println!("Shakmaty Error: {:?}", err);
+            println!("---------------------------");
+            return -7;
+        }    
+    };
+
+    // 4. Play the move on the board
+    let next_pos = match pos.play(m) {
+        Ok(new_pos) => new_pos,
+        Err(_) => return -8, // Illegal move for this position
+    };
+
+    // 5. Convert the new position back to a FEN string
+    let next_setup = next_pos.to_setup(EnPassantMode::Legal);
+    let next_fen_str = Fen::try_from_setup(next_setup).unwrap_or_else(LossyFenError::ignore).to_string();
+    println!("{}", next_fen_str);
+    // 6. Write the resulting FEN to the output buffer
+    let c_str = match CString::new(next_fen_str) {
+        Ok(s) => s,
+        Err(_) => return -9,
+    };
+
+    let bytes = c_str.as_bytes_with_nul();
+    if bytes.len() > buffer_size {
+        return -10; // Buffer is too small to hold the FEN string
+    }
+
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buffer as *mut u8, bytes.len());
+    }
+
+    0 // Success
 }
 
 
@@ -207,10 +303,33 @@ mod tests {
     }
 
 
+    #[test]
+    fn test_fen_generate() {
+        let fen = CString::new("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1").unwrap();
+        let uci_move = CString::new("e2e4").unwrap();
+        let mut out_buffer = vec![0u8; 128];
+
+        let result = play_move_and_get_fen(
+            fen.as_ptr(),
+            uci_move.as_ptr(),
+            out_buffer.as_mut_ptr() as *mut c_char,
+            out_buffer.len(),
+        );
+        
+        assert_eq!(result, 0);
+        let next_fen_cstr = unsafe { CStr::from_ptr(out_buffer.as_ptr() as *const c_char) };
+        let next_fen_str = next_fen_cstr.to_str().unwrap();
+        println!("New FEN: {}", next_fen_str);
+        
+        // Assert that the turn switched to black ('b') and the pawn moved to e4
+        assert!(next_fen_str.contains("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"));
+    }
+
+
 
     #[test]
     fn test_generate_valid_move() {
-        let fen = CString::new("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2").unwrap();
+        let fen = CString::new("rnbq1bnr/pppkP1pp/8/3p1p2/5p2/8/PPPP2PP/RNBQKBNR w KQ - 1 8").unwrap();
         let mut out_buffer: Vec<i8> = vec![0i8; 256 * 3];
         let buffer_size = out_buffer.len();
 

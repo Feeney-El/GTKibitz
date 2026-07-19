@@ -23,6 +23,13 @@ public:
 
 protected:
 
+    struct MoveEvent {
+    std::string from_square; // e.g., "g4"
+    std::string to_square;   // e.g., "g5"
+    };
+    MoveEvent move_event;
+    bool a_valid_move_struct(const std::string& fen, const MoveEvent& move_pair);
+
     Gtk::PopoverMenuBar m_menubar;
     
     Gtk::Paned m_inner_vertical_pane{Gtk::Orientation::HORIZONTAL};
@@ -78,6 +85,7 @@ protected:
     std::pair<int,int> algebraic_to_logical(const std::string& sq) const;
 
     bool m_is_flipped = false;    // white as bottom by default
+    void update_board_from_fen();
 
     // #####################
     // used for valid moves

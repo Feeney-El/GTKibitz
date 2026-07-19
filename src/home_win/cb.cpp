@@ -1,15 +1,18 @@
 #include "cb.h"
 #include "chess_logic_rs.h"
 #include <algorithm>
+#include <gtkmm/enums.h>
 #include <gtkmm/stringlist.h>
 #include <iostream>
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 ChessboardTab::ChessboardTab() 
     : Gtk::Paned(Gtk::Orientation::VERTICAL) // Inherit from Gtk::Paned instead of Gtk::Box
 {
+    
     set_margin(10);
     set_wide_handle(true); // Makes the divider line easier to grab and drag
 
@@ -247,6 +250,7 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
     if (logical_row == m_select_row && logical_col == m_select_col) {
         m_select_row = -1;
         m_select_col = -1;
+        m_valid_destinations.clear();
     } else if (m_board_state[logical_row][logical_col] != "  ") {
         std::cout << "Selected square: " << logical_to_algebraic(logical_row, logical_col) 
                    << " with piece" << std::endl;
@@ -272,13 +276,53 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
             }  
         }     
 
+        move_event.from_square = move_event.to_square;
+        move_event.to_square = logical_to_algebraic(logical_row, logical_col);
 
     } else {
         std::cout << "Selected square: " << logical_to_algebraic(logical_row, logical_col) 
                    << " without piece" << std::endl;
         m_select_row = logical_row;
         m_select_col = logical_col;
+        m_valid_destinations.clear();
+
+        move_event.from_square = move_event.to_square;
+        move_event.to_square = logical_to_algebraic(logical_row, logical_col);
+
+
     }
+    std::cout << "Move event: from " << move_event.from_square << " to " << move_event.to_square << std::endl;
+    // Trigger a redraw if click one of the legal moves, otherwise just update the selection
+
+    if (a_valid_move_struct(fen_begin, move_event)) {
+        std::cout << "go into if valid judge" << std::endl;
+        std::string clicked_square = logical_to_algebraic(logical_row, logical_col);
+        std::cout << "Clicked square: " << clicked_square << std::endl; 
+        if (std::find(m_valid_destinations.begin(), m_valid_destinations.end(), clicked_square) != m_valid_destinations.end()) {
+            std::cout << "Clicked on a valid move: " << clicked_square << std::endl;
+
+        } else {
+            std::cout << "Clicked on an invalid move: " << clicked_square << std::endl;
+        }
+    }
+    std::string uci_move = move_event.from_square + move_event.to_square;
+    std::vector<char> next_fen_buffer(256, 0);
+    int32_t result = play_move_and_get_fen(
+        fen_begin.c_str(),
+        uci_move.c_str(),
+        next_fen_buffer.data(),
+        next_fen_buffer.size()
+    );
+
+    if (result == 0) {
+        fen_begin = std::string(next_fen_buffer.data());
+        update_board_from_fen();
+        std::cout << "Successfully played move: " << uci_move << std::endl;
+    } else {
+        std::cerr << "Engine rejected the move! Code: " << result << std::endl;
+    }
+    
+
 
     m_drawing_area.queue_draw();
 }
@@ -297,12 +341,47 @@ void ChessboardTab::load_pieces() {
     }
 }
 
+void ChessboardTab::update_board_from_fen() {
+    std::vector<uint8_t> board_buffer(128);
+
+    int32_t result = get_board_array(
+        fen_begin.c_str(),
+        board_buffer.data(),
+        board_buffer.size()
+    );
+
+    if (result == 0) { 
+        for (int row_index = 0; row_index < 8; ++row_index) {
+            for (int col_index = 0; col_index < 8; ++col_index) {
+                size_t idx = (row_index * 8 + col_index) * 2;
+                char color_of_piece = static_cast<char>(board_buffer[idx]);
+                char role_of_piece = static_cast<char>(board_buffer[idx + 1]);
+                m_board_state[row_index][col_index] = std::string{color_of_piece, role_of_piece};
+            }
+        }
+    } else {
+        std::cerr << "Failed to update board from FEN, code: " << result << std::endl;
+    }
+}
+
+bool ChessboardTab::a_valid_move_struct(const std::string& fen, const MoveEvent& move_pairs) {
+    std::vector<std::string> destination_tmp = get_valid_moves(fen, move_pairs.from_square);
+    if (std::find(destination_tmp.begin(), destination_tmp.end(), move_pairs.to_square) != destination_tmp.end()) {
+        return true;
+    } else {
+        std::cout << "The element is NOT in the vector.\n";
+        return false;
+    }
+}
+
+
 
 std::vector<std::string> ChessboardTab::get_valid_moves(const std::string& fen, const std::string& from_square) {
     // 1. Check if the FEN is empty
     // std::cout << "[DEBUG] FEN passed to C++: '" << fen << "'" << std::endl;
 
     std::vector<char> buffer(4096, 0); 
+    // generate_valid_move is rust function
     int32_t result = generate_valid_move(fen.c_str(), buffer.data(), buffer.size());
     
     // 2. Check the code returned by Rust
@@ -325,7 +404,9 @@ std::vector<std::string> ChessboardTab::get_valid_moves(const std::string& fen, 
             if (mv.size() >= 4 && mv.substr(0, 2) == from_square) {
                 // std::cout << mv << " ";
                 has_moves = true;
-                destinations.push_back(mv.substr(2, 2)); 
+                // destinations.push_back(mv.substr(2, 2));
+                // In C++, if you don't provide a length to .substr(), it automatically extracts everything until the end of the string. 
+                destinations.push_back(mv.substr(2));
                 
             }
         }
@@ -338,8 +419,10 @@ std::vector<std::string> ChessboardTab::get_valid_moves(const std::string& fen, 
     } else {
         std::cerr << "Failed to generate valid moves, code: " << result << std::endl;
     }
+    destinations.erase(std::unique(destinations.begin(), destinations.end()), destinations.end());
     return destinations;
 }
+
 
 std::pair<int, int> ChessboardTab::algebraic_to_logical(const std::string& sq) const {
     if (sq.size() < 2) return {-1, -1};
