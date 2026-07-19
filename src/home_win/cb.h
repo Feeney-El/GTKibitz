@@ -93,6 +93,14 @@ protected:
     std::vector<std::string> m_valid_destinations;  // Target squares for the selected piece
     // #####################
 
+    // promotion alert
+    std::shared_ptr<Gtk::Window> m_alert_window;
+    
+    // Declare the function that builds and shows the alert
+    void show_prom_alert();
+    bool is_a_promotion_pawn(const std::vector<std::string> pawn_valid_moves);
+
+
 };
 
 

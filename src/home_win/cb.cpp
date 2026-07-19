@@ -5,6 +5,7 @@
 #include <gtkmm/stringlist.h>
 #include <iostream>
 #include <memory>
+#include <ostream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -322,7 +323,13 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
         std::cerr << "Engine rejected the move! Code: " << result << std::endl;
     }
     
-
+    if (is_a_promotion_pawn(m_valid_destinations)) {
+        show_prom_alert();
+        
+        // Optional: return immediately if you don't want standard 
+        // selection/move logic to run when the alert is triggered.
+        // return; 
+    }
 
     m_drawing_area.queue_draw();
 }
@@ -374,6 +381,69 @@ bool ChessboardTab::a_valid_move_struct(const std::string& fen, const MoveEvent&
     }
 }
 
+
+void ChessboardTab::show_prom_alert() {
+    // 1. Initialize a new window
+    m_alert_window = std::make_shared<Gtk::Window>();
+    m_alert_window->set_title("Action Required");
+    m_alert_window->set_default_size(300, 100);
+    m_alert_window->set_modal(true); // Blocks interaction with the main window
+    
+    // Attach the alert to the main application window
+    auto parent_window = dynamic_cast<Gtk::Window*>(this->get_root());
+    if (parent_window) {
+        m_alert_window->set_transient_for(*parent_window);
+    }
+
+    // 2. Create layout boxes
+    auto main_box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 15);
+    main_box->set_margin(15);
+
+    auto label = Gtk::make_managed<Gtk::Label>("Choose an option for promotion:");
+    main_box->append(*label);
+
+    auto button_box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 10);
+    button_box->set_halign(Gtk::Align::CENTER);
+
+    // 3. Create the 4 buttons
+    std::vector<std::string> options = {"Queen", "Rook", "Bishop", "Knight"};
+    
+    for (const auto& opt : options) {
+        auto btn = Gtk::make_managed<Gtk::Button>(opt);
+        
+        // Connect the click signal for each button
+        btn->signal_clicked().connect([this, opt]() {
+            std::cout << "User clicked: " << opt << std::endl;
+            
+            // TODO: Put your promotion or move-handling logic here.
+            
+            // Close the window after a selection is made
+            m_alert_window->close(); 
+        });
+        
+        button_box->append(*btn);
+    }
+
+    // 4. Assemble and display
+    main_box->append(*button_box);
+    m_alert_window->set_child(*main_box);
+    m_alert_window->show();
+}
+
+
+bool ChessboardTab::is_a_promotion_pawn(std::vector<std::string> pawn_valid_moves) {
+    for (const std::string& move : pawn_valid_moves) {
+        // Since we chopped off the first 2 chars earlier, 
+        // a promotion looks like "e8q" (length 3) instead of "e7e8q" (length 5)
+        if (move.length() == 3) {
+            std::cout << "Promotion detected: " << move << std::endl;
+            return true; // We found a promotion, stop looking and return true!
+        }
+    }
+    
+    // If we checked every move and none were length 3, it's not a promotion
+    return false;
+}
 
 
 std::vector<std::string> ChessboardTab::get_valid_moves(const std::string& fen, const std::string& from_square) {
