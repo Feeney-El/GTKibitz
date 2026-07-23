@@ -543,18 +543,43 @@ void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, 
     // create a circle in valid destinations
     if (!m_valid_destinations.empty()) {
         cr->save();
-        cr->set_source_rgba(0.0, 0.8, 0.15, 0.35); // Semi-transparent green
         for (const auto& dest : m_valid_destinations) {
             auto [dest_row, dest_col] = algebraic_to_logical(dest);
+
             if (dest_row >= 0 && dest_row < 8 && dest_col >= 0 && dest_col < 8) {
                 auto [v_row, v_col] = visual_to_logical(dest_row, dest_col);
                 
-                // Draw a dot in the center of the target square
-                cr->arc((v_col + 0.5) * (m_board_surface->get_width() / 8.0),
-                        (v_row + 0.5) * (m_board_surface->get_height() / 8.0), 
-                        (m_board_surface->get_width() / 8.0) * 0.15, 
-                        0.0, 2.0 * 3.14159265);
-                cr->fill();
+                // Determine if the destination square contains a piece (capture)
+                std::string dest_piece = m_board_state[dest_row][dest_col];
+                bool is_capture = !dest_piece.empty() && dest_piece != "  " && dest_piece != " ";
+
+                if (is_capture) {
+                    // 1. Hollow Red Box / Border
+                    double sq_width = m_board_surface->get_width() / 8.0;
+                    double sq_height = m_board_surface->get_height() / 8.0;
+                    double x = v_col * sq_width;
+                    double y = v_row * sq_height;
+
+                    double line_width = sq_width * 0.08; // Thickness: 8% of the square width
+                    cr->set_line_width(line_width);
+                    cr->set_source_rgba(1.0, 0.0, 0.0, 0.35); // Semi-transparent red
+
+                    // Inset the rectangle slightly so the line width is fully visible on-screen
+                    cr->rectangle(x + line_width / 2.0, 
+                                y + line_width / 2.0, 
+                                sq_width - line_width, 
+                                sq_height - line_width);
+                    cr->stroke(); 
+
+                } else {
+                    // Normal move: Draw a semi-transparent green dot in the center of the square
+                    cr->set_source_rgba(0.0, 1.0, 0.0, 0.25); 
+                    cr->arc((v_col + 0.5) * (m_board_surface->get_width() / 8.0),
+                            (v_row + 0.5) * (m_board_surface->get_height() / 8.0), 
+                            (m_board_surface->get_width() / 8.0) * 0.15, 
+                            0.0, 2.0 * 3.14159265);
+                    cr->fill();
+                }
             }
         }
         cr->restore();
