@@ -1,4 +1,5 @@
 #pragma once
+#include <glibmm/main.h>
 #include <gtkmm.h>
 #include <gdkmm/texture.h>
 #include <gtkmm/button.h>
@@ -97,8 +98,10 @@ protected:
     std::shared_ptr<Gtk::Window> m_alert_window;
     
     // Declare the function that builds and shows the alert
-    void show_prom_alert();
+    std::string show_prom_alert();   // was: void show_prom_alert();
     bool is_a_promotion_pawn(const std::vector<std::string> pawn_valid_moves);
+
+
 
 
 };

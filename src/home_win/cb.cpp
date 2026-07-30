@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <cmath> // For std::abs
 
 ChessboardTab::ChessboardTab() 
     : Gtk::Paned(Gtk::Orientation::VERTICAL) // Inherit from Gtk::Paned instead of Gtk::Box
@@ -217,122 +218,115 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
     int width  = m_drawing_area.get_width();
     int height = m_drawing_area.get_height();
 
-    double scale_x = static_cast<double>(width) / m_board_surface->get_width();
+    double scale_x = static_cast<double>(width)  / m_board_surface->get_width();
     double scale_y = static_cast<double>(height) / m_board_surface->get_height();
-
     double scaled_result = std::min(scale_x, scale_y);
 
     double top_left_x = (width  - m_board_surface->get_width()  * scaled_result) / 2.0;
     double top_left_y = (height - m_board_surface->get_height() * scaled_result) / 2.0;
 
-    int one_square_length = static_cast<int>(std::min(m_board_surface->get_width()*scale_x, m_board_surface->get_height()*scale_y)) / 8;
-
-    int real_location_x = static_cast<int>(std::floor((x - top_left_x) / one_square_length));
-    int real_location_y = static_cast<int>(std::floor((y - top_left_y) / one_square_length));   
-
-    if (real_location_x < 0 || real_location_x > 7 || real_location_y < 0 || real_location_y > 7) {
-        m_select_row = -1;
-        m_select_col = -1;   
-        return;
-    } 
+    int one_square_length = static_cast<int>(
+        std::min(m_board_surface->get_width()  * scale_x,
+                 m_board_surface->get_height() * scale_y)) / 8;
 
     int visual_x = static_cast<int>(std::floor((x - top_left_x) / one_square_length));
     int visual_y = static_cast<int>(std::floor((y - top_left_y) / one_square_length));
 
+    // 1) Off-board click -> clear selection
     if (visual_x < 0 || visual_x > 7 || visual_y < 0 || visual_y > 7) {
-        m_select_row = -1;
-        m_select_col = -1;
+        m_select_row = m_select_col = -1;
+        m_valid_destinations.clear();
         m_drawing_area.queue_draw();
         return;
     }
 
     auto [logical_row, logical_col] = visual_to_logical(visual_y, visual_x);
 
-    if (logical_row == m_select_row && logical_col == m_select_col) {
-        m_select_row = -1;
-        m_select_col = -1;
+    // 2) Clicked the same square again -> deselect
+    if (m_select_row >= 0 && m_select_col >= 0 &&
+        logical_row == m_select_row && logical_col == m_select_col) {
+        m_select_row = m_select_col = -1;
         m_valid_destinations.clear();
-    } else if (m_board_state[logical_row][logical_col] != "  ") {
-        std::cout << "Selected square: " << logical_to_algebraic(logical_row, logical_col) 
-                   << " with piece" << std::endl;
-        m_select_row = logical_row;
-        m_select_col = logical_col;
-        
-        m_valid_destinations = get_valid_moves(fen_begin, logical_to_algebraic(logical_row, logical_col));
-        const std::vector<std::string>& moves = get_valid_moves(fen_begin, logical_to_algebraic(logical_row, logical_col));
-        for (size_t i = 0; i < moves.size(); ++i) {
-            std::cout << moves[i];
-            if (i < moves.size() - 1) {
-                std::cout << " ";
-            } else {
-                std::cout << std::endl;
-            }    
+        m_drawing_area.queue_draw();
+        return;
+    }
+
+    // 3) A piece is selected and the user clicked a DIFFERENT square -> move attempt
+    if (m_select_row >= 0 && m_select_col >= 0) {
+        std::string from_sq   = logical_to_algebraic(m_select_row, m_select_col);
+        std::string to_sq     = logical_to_algebraic(logical_row,   logical_col);
+        std::string from_piece = m_board_state[m_select_row][m_select_col];
+
+        bool is_pawn     = (from_piece.size() == 2 && from_piece[1] == 'P');
+
+        bool legal_pawn_move = false;
+
+        if ( abs((from_sq[0]-'0') - (to_sq[0]-'0')) == 1 && abs((from_sq[1]-'0') - (to_sq[1]-'0')) == 1) {
+            legal_pawn_move = true;
         }
 
-        for (size_t i = 0; i < moves.size(); ++i) {
-            std::pair<int, int> locate = algebraic_to_logical(moves[i]);
-            std::cout << "(" << locate.first << ", " << locate.second << ")\n";
-            if (i < moves.size() - 1) {
-                std::cout << " ";
-            }  
-        }     
+        bool to_last_rank = (to_sq.size() == 2 && (to_sq[1] == '8' || to_sq[1] == '1'));
 
-        move_event.from_square = move_event.to_square;
-        move_event.to_square = logical_to_algebraic(logical_row, logical_col);
+        std::string uci_move = from_sq + to_sq;
 
-    } else {
-        std::cout << "Selected square: " << logical_to_algebraic(logical_row, logical_col) 
-                   << " without piece" << std::endl;
-        m_select_row = logical_row;
-        m_select_col = logical_col;
-        m_valid_destinations.clear();
+        if (is_pawn && to_last_rank && legal_pawn_move) {
+            std::string prom = show_prom_alert();   // blocks until user picks
+            if (prom.empty()) {
+                // User closed the dialog -> cancel the move
+                m_drawing_area.queue_draw();
+                return;
+            }
+            uci_move += prom;   // e.g. "e7e8q"
+        }
+        legal_pawn_move = false;
 
-        move_event.from_square = move_event.to_square;
-        move_event.to_square = logical_to_algebraic(logical_row, logical_col);
+        // Send the move to the engine
+        std::vector<char> next_fen_buffer(256, 0);
+        int32_t result = play_move_and_get_fen(
+            fen_begin.c_str(),
+            uci_move.c_str(),
+            next_fen_buffer.data(),
+            next_fen_buffer.size()
+        );
 
-
-    }
-    std::cout << "Move event: from " << move_event.from_square << " to " << move_event.to_square << std::endl;
-    // Trigger a redraw if click one of the legal moves, otherwise just update the selection
-
-    if (a_valid_move_struct(fen_begin, move_event)) {
-        std::cout << "go into if valid judge" << std::endl;
-        std::string clicked_square = logical_to_algebraic(logical_row, logical_col);
-        std::cout << "Clicked square: " << clicked_square << std::endl; 
-        if (std::find(m_valid_destinations.begin(), m_valid_destinations.end(), clicked_square) != m_valid_destinations.end()) {
-            std::cout << "Clicked on a valid move: " << clicked_square << std::endl;
-
+        if (result == 0) {
+            fen_begin = std::string(next_fen_buffer.data());
+            update_board_from_fen();
+            std::cout << "Played: " << uci_move << std::endl;
         } else {
-            std::cout << "Clicked on an invalid move: " << clicked_square << std::endl;
+            std::cerr << "Engine rejected " << uci_move << ", code: " << result << std::endl;
         }
-    }
-    std::string uci_move = move_event.from_square + move_event.to_square;
-    std::vector<char> next_fen_buffer(256, 0);
-    int32_t result = play_move_and_get_fen(
-        fen_begin.c_str(),
-        uci_move.c_str(),
-        next_fen_buffer.data(),
-        next_fen_buffer.size()
-    );
 
-    if (result == 0) {
-        fen_begin = std::string(next_fen_buffer.data());
-        update_board_from_fen();
-        std::cout << "Successfully played move: " << uci_move << std::endl;
-    } else {
-        std::cerr << "Engine rejected the move! Code: " << result << std::endl;
+        // Clear selection
+        m_select_row = m_select_col = -1;
+        m_valid_destinations.clear();
+        m_drawing_area.queue_draw();
+        return;
     }
-    
-    if (is_a_promotion_pawn(m_valid_destinations)) {
-        show_prom_alert();
-        
-        // Optional: return immediately if you don't want standard 
-        // selection/move logic to run when the alert is triggered.
-        // return; 
+
+    // 4) Nothing selected -> select a piece (if square has one)
+    if (m_board_state[logical_row][logical_col] != "  ") {
+        m_select_row  = logical_row;
+        m_select_col  = logical_col;
+        m_valid_destinations =
+            get_valid_moves(fen_begin, logical_to_algebraic(logical_row, logical_col));
+
+        std::cout << "Selected " << logical_to_algebraic(logical_row, logical_col)
+                  << " (" << m_board_state[logical_row][logical_col] << ") -> ";
+        for (size_t i = 0; i < m_valid_destinations.size(); ++i) {
+            std::cout << m_valid_destinations[i]
+                      << (i + 1 < m_valid_destinations.size() ? " " : "\n");
+        }
+    } else {
+        m_select_row = m_select_col = -1;
+        m_valid_destinations.clear();
     }
 
     m_drawing_area.queue_draw();
 }
+
+
+
 
 void ChessboardTab::load_pieces() {
     std::vector<std::string> names = {"wP", "wR", "wN", "wB", "wQ", "wK", "bP", "bR", "bN", "bB", "bQ", "bK"};
@@ -382,52 +376,51 @@ bool ChessboardTab::a_valid_move_struct(const std::string& fen, const MoveEvent&
 }
 
 
-void ChessboardTab::show_prom_alert() {
-    // 1. Initialize a new window
+std::string ChessboardTab::show_prom_alert() {
+    std::string chosen;
+
     m_alert_window = std::make_shared<Gtk::Window>();
-    m_alert_window->set_title("Action Required");
-    m_alert_window->set_default_size(300, 100);
-    m_alert_window->set_modal(true); // Blocks interaction with the main window
-    
-    // Attach the alert to the main application window
-    auto parent_window = dynamic_cast<Gtk::Window*>(this->get_root());
-    if (parent_window) {
-        m_alert_window->set_transient_for(*parent_window);
+    m_alert_window->set_title("Pawn Promotion");
+    m_alert_window->set_default_size(320, 100);
+    m_alert_window->set_modal(true);
+
+    if (auto parent = dynamic_cast<Gtk::Window*>(this->get_root())) {
+        m_alert_window->set_transient_for(*parent);
     }
 
-    // 2. Create layout boxes
     auto main_box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 15);
+    auto btn_box  = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 10);
+    auto label    = Gtk::make_managed<Gtk::Label>("Promote pawn to:");
+
     main_box->set_margin(15);
-
-    auto label = Gtk::make_managed<Gtk::Label>("Choose an option for promotion:");
+    btn_box->set_halign(Gtk::Align::CENTER);
     main_box->append(*label);
+    main_box->append(*btn_box);
 
-    auto button_box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 10);
-    button_box->set_halign(Gtk::Align::CENTER);
+    const std::vector<std::pair<std::string, std::string>> options = {
+        {"Queen", "q"}, {"Rook", "r"}, {"Bishop", "b"}, {"Knight", "n"}
+    };
 
-    // 3. Create the 4 buttons
-    std::vector<std::string> options = {"Queen", "Rook", "Bishop", "Knight"};
-    
-    for (const auto& opt : options) {
-        auto btn = Gtk::make_managed<Gtk::Button>(opt);
-        
-        // Connect the click signal for each button
-        btn->signal_clicked().connect([this, opt]() {
-            std::cout << "User clicked: " << opt << std::endl;
-            
-            // TODO: Put your promotion or move-handling logic here.
-            
-            // Close the window after a selection is made
-            m_alert_window->close(); 
+    auto loop = Glib::MainLoop::create();
+
+    for (const auto& [name, code] : options) {
+        auto btn = Gtk::make_managed<Gtk::Button>(name);
+        btn->signal_clicked().connect([this, &chosen, code, loop]() {
+            chosen = code;
+            m_alert_window->hide();
+            loop->quit();
         });
-        
-        button_box->append(*btn);
+        btn_box->append(*btn);
     }
 
-    // 4. Assemble and display
-    main_box->append(*button_box);
     m_alert_window->set_child(*main_box);
     m_alert_window->show();
+
+    loop->run();
+    m_alert_window->hide();
+
+    std::cout << "chosen in alert is: "<< chosen << std::endl;
+    return chosen;   // empty string == user closed without picking
 }
 
 
