@@ -1,6 +1,15 @@
 [package]
-name = "engine_communicate"
+name = "chess_engine_bridge"
 version = "0.1.0"
-edition = "2024"
+edition = "2021"
+description = "Rust FFI bridge for communicating with UCI chess engines, consumable from C/C++"
+license = "MIT"
+
+[lib]
+# `cdylib` makes the crate produce a dynamic C-compatible library (.so / .dll / .dylib)
+# so it can be linked into and called from C/C++ programs.
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+# No external runtime dependencies — we use std::process and std::io so the
+# resulting library has no transitive runtime requirements.
