@@ -34,7 +34,7 @@ ChessboardTab::ChessboardTab()
         }
     }
     
-    fen_begin = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 2";
+    fen_begin = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1";
     std::vector<uint8_t> board_buffer(128);
 
     int32_t result = get_board_array(
