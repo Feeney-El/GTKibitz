@@ -263,7 +263,7 @@ ChessboardTab::ChessboardTab()
     m_drop_down_white.property_selected().signal_changed().connect([this]() {
         sync_player_types(); 
     });
-    
+
     m_engine_dispatcher.connect(sigc::mem_fun(*this, &ChessboardTab::on_engine_calculation_finished));
 
     start_engine();
@@ -679,12 +679,16 @@ void ChessboardTab::start_engine() {
     #ifdef _WIN32
         const char* path = "C:/path/to/engine.exe";
     #else
-        const char* path = "/home/wt/Documents/igel/igel";
+        const char* path = "/home/wt/Documents/patricia-v3/patricia_v3";
     #endif
 
     m_engine = chess_engine_launch(path);
     if (m_engine) {
         chess_engine_send(m_engine, "uci");
+        chess_engine_send(m_engine, "setoption name UCI_LimitStrength value true");
+        chess_engine_send(m_engine, "setoption name UCI_Elo value 601");
+        chess_engine_send(m_engine, "ucinewgame");
+
         chess_engine_send(m_engine, "isready");
     }
 }
