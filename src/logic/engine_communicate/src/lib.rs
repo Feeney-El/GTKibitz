@@ -1,5 +1,9 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+
+use std::ffi::{CStr,CString};
+use std::os::raw::{c_char, c_int};
 
 pub struct ChessEngine {
     process: Child,
@@ -95,11 +99,132 @@ impl ChessEngine {
         }
     }
 
+}
 
 
+#[no_mangle]
+pub extern "C" fn chess_engine_launch(path: *const c_char) -> *mut ChessEngine {
+        if path.is_null() {
+            return std::ptr::null_mut();
+        }
+
+        let c_str = unsafe {
+            CStr::from_ptr(path)
+        };
+
+        let path_str = match c_str.to_str() {
+            Ok(s) => s,
+            Err(_) => return std::ptr::null_mut(),
+        };
+
+        match ChessEngine::create(path_str) {
+            Ok(engine) => Box::into_raw(Box::new(engine)),
+            Err(_) => std::ptr::null_mut(),
+        }
+
+}
+
+
+
+#[no_mangle]
+pub extern "C" fn chess_engine_send(engine: *mut ChessEngine, content: *const c_char) -> c_int {
+    if engine.is_null() || content.is_null() {
+        return -1;
+    }
+
+    let c_str = unsafe {
+        CStr::from_ptr(content)
+    };
+
+    let content_str = match c_str.to_str() {
+        
+        Ok(s) => s,
+        Err(_) => return -1,
+    };
+    println!("Sending to engine: {} (println by rust lib file)", content_str);
+
+    let engine = unsafe {
+        &mut *engine
+    };
+    match engine.send(content_str) {
+        Ok(_) => return  0,
+        Err(_) => return -1,
+    }
 
 
 }
+
+
+
+
+#[no_mangle]
+pub extern "C" fn chess_engine_read_until(engine: *mut ChessEngine, prefix: *const c_char) -> *mut c_char {
+    if engine.is_null() || prefix.is_null() {
+        return std::ptr::null_mut();
+    }
+
+    let c_str = unsafe {
+        CStr::from_ptr(prefix)
+    };
+
+    let prefix_str = match c_str.to_str() {
+        Ok(s) => s,
+        Err(_) => return std::ptr::null_mut(),
+    };
+
+    let engine = unsafe {
+        &mut *engine
+    };
+    match engine.read_until(prefix_str) {
+        Ok(result) => match CString::new(result) {
+            Ok(s_c) => s_c.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+        Err(_) => std::ptr::null_mut(),
+    }
+
+}
+
+
+#[no_mangle]
+pub extern "C" fn chess_engine_terminate(engine: *mut ChessEngine) -> c_int {
+    if engine.is_null() {
+        return -1;
+    }
+
+    let engine = unsafe {
+        &mut *engine
+    };
+    match engine.close() {
+        Ok(_) => 0,
+        Err(_) => -1,
+    }
+
+}
+
+#[no_mangle]
+pub extern "C" fn chess_engine_destroy(engine: *mut ChessEngine) {
+    if !engine.is_null() {
+        unsafe {
+            let _ = Box::from_raw(engine);
+        }
+    
+    }
+}
+
+
+#[no_mangle]
+pub extern "C" fn chess_engine_free_string(s: *mut c_char) {
+    if !s.is_null() {
+        unsafe {
+            let _ = CString::from_raw(s);
+        }
+    }
+}
+
+
+
+
 
 #[cfg(test)]
 mod tests {
@@ -113,7 +238,7 @@ mod tests {
         let engine_path = if cfg!(target_os = "windows") {
             "C:/Users/wangt/Downloads/patricia_v3.exe"
         } else {
-            "stockfish"
+            "/home/wt/Documents/igel/igel"
         };
 
         let mut engine = ChessEngine::create(engine_path)

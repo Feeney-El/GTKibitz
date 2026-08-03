@@ -17,6 +17,17 @@ int32_t play_move_and_get_fen(
         char* out_buffer,
         size_t buffer_size
     );
+
+struct ChessEngine;
+struct ChessEngine* chess_engine_launch(const char* path);
+int chess_engine_send(struct ChessEngine* engine, const char* content);
+char* chess_engine_read_until(struct ChessEngine* engine, const char* prefix);
+int chess_engine_terminate(struct ChessEngine* engine);
+void chess_engine_destroy(struct ChessEngine* engine);
+void chess_engine_free_string(char* s);
+
+
+
 #ifdef __cplusplus
 }
 #endif

@@ -8,7 +8,7 @@ license = "MIT"
 [lib]
 # `cdylib` makes the crate produce a dynamic C-compatible library (.so / .dll / .dylib)
 # so it can be linked into and called from C/C++ programs.
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 # No external runtime dependencies — we use std::process and std::io so the

@@ -10,16 +10,27 @@
 #include <gtkmm/image.h>
 #include <gtkmm/label.h>
 #include <gtkmm/paned.h>
+#include <gtkmm/stack.h>
 #include <map>
 #include <gtkmm/drawingarea.h>
 #include <string>
+#include <glibmm/dispatcher.h> // Necessary for thread-to-UI communication
+#include <thread>
+#include <mutex>
+
+
+extern "C" {
+    #include "chess_logic_rs.h" 
+}
+
+
 
 
 class ChessboardTab : public Gtk::Paned  {
 
 public:
     ChessboardTab();
-    virtual ~ChessboardTab() = default;
+    virtual ~ChessboardTab();
 
 
 protected:
@@ -101,8 +112,45 @@ protected:
     std::string show_prom_alert();   // was: void show_prom_alert();
     bool is_a_promotion_pawn(const std::vector<std::string> pawn_valid_moves);
 
+    bool is_white_turn() const;
 
 
+    Gtk::Stack m_black_stack_engine_or_human;
+    Gtk::Stack m_black_stack_engine_choose;
+    Gtk::Stack m_white_stack_engine_or_human;
+    Gtk::Stack m_white_stack_engine_choose;
+
+    // Engine Settings Widgets (Black)
+    Gtk::Box m_black_engine_box{Gtk::Orientation::VERTICAL, 5};
+    Gtk::SpinButton m_black_depth_spin;
+    Gtk::SpinButton m_black_hash_spin;
+    Gtk::SpinButton m_black_time_spin;
+
+    // Human Settings Widgets (Black)
+    Gtk::Box m_black_human_box{Gtk::Orientation::VERTICAL, 5};
+    Gtk::SpinButton m_black_limit_spin;
+
+    bool black_is_engine = false;
+    bool white_is_engine = false;
+
+
+    std::vector<std::string> uci_move_list = {};
+    std::string extract_move_from_bestmove(const char* bestmove_line);
+
+
+
+
+    ChessEngine* m_engine = nullptr;      // Pointer to the Rust engine struct
+    std::thread m_engine_thread;          // Background thread for thinking
+    Glib::Dispatcher m_engine_dispatcher; // Communicates from background thread to UI
+    std::mutex m_engine_mutex;            // Protects shared data
+    std::string m_engine_best_move;       // Result found by engine
+
+    void start_engine();
+    void trigger_engine_move();
+    void run_engine_calculation();         // Logic that runs in background
+    void on_engine_calculation_finished(); // Logic that runs on UI thread
+    void sync_player_types();       
 
 };
 

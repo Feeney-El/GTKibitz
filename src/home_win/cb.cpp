@@ -111,14 +111,14 @@ ChessboardTab::ChessboardTab()
 
 
     m_black_setup_grid.attach(m_black_role, 0, 0);
-    m_black_setup_grid.attach(m_drop_down, 1, 0);
+    m_black_setup_grid.attach(m_drop_down, 0, 1);
 
     // 3. Add the box to the setup region (pane)
     setup_region.set_start_child(m_black_setup_grid);
 
     m_string_list = Gtk::StringList::create({"engine", "human"});
 
-    m_string_list->append("Spectator");
+    // m_string_list->append("Spectator");
 
     m_drop_down.set_model(m_string_list);
 
@@ -129,12 +129,17 @@ ChessboardTab::ChessboardTab()
         
         std::cout << "Selected color: " << selected_text << std::endl;
     });
+    m_drop_down.set_selected(1);
 
 
     m_white_role.set_text("234234");
     m_white_setup_grid.attach(m_white_role, 0, 0);
     m_string_list_white = Gtk::StringList::create( { "engine", "human" });
     m_drop_down_white.set_model(m_string_list_white);
+
+    m_drop_down_white.set_selected(1);
+
+
     m_drop_down_white.property_selected().signal_changed().connect([this]() {
     guint selected_index = m_drop_down.get_selected();
     
@@ -145,6 +150,62 @@ ChessboardTab::ChessboardTab()
     
     m_white_setup_grid.attach(m_drop_down_white, 1, 0);
     setup_region.set_end_child(m_white_setup_grid);
+
+
+        // 1. Prepare Engine Box (Black)
+    auto label_depth = Gtk::make_managed<Gtk::Label>("Depth:");
+    m_black_depth_spin.set_range(1, 30);
+    m_black_depth_spin.set_value(15);
+
+    auto label_hash = Gtk::make_managed<Gtk::Label>("Hash (MB):");
+    m_black_hash_spin.set_range(16, 2048);
+    m_black_hash_spin.set_value(128);
+
+    m_black_engine_box.append(*label_depth);
+    m_black_engine_box.append(m_black_depth_spin);
+    m_black_engine_box.append(*label_hash);
+    m_black_engine_box.append(m_black_hash_spin);
+
+    // 2. Prepare Human Box (Black)
+    auto label_limit = Gtk::make_managed<Gtk::Label>("Time Limit (sec):");
+    m_black_limit_spin.set_range(1, 3600);
+    m_black_limit_spin.set_value(60);
+    
+    m_black_human_box.append(*label_limit);
+    m_black_human_box.append(m_black_limit_spin);
+
+    // 3. Add to Stack
+    // We name the pages to match the selection logic
+    m_black_stack_engine_or_human.add(m_black_engine_box, "engine");
+    m_black_stack_engine_or_human.add(m_black_human_box, "human");
+
+    // 4. Update the Grid layout
+    // m_black_setup_grid.attach(m_black_role, 0, 0);
+    // m_black_setup_grid.attach(m_drop_down, 1, 0);
+    m_black_setup_grid.attach(m_black_stack_engine_or_human, 0, 2, 2, 1); // Span 2 columns
+
+    // 5. Connect Signal to Switch Stack
+    m_drop_down.property_selected().signal_changed().connect([this]() {
+        guint idx = m_drop_down.get_selected();
+        if (idx == 0) m_black_stack_engine_or_human.set_visible_child("engine");
+        else if (idx == 1) m_black_stack_engine_or_human.set_visible_child("human");
+    });
+
+    m_drop_down.property_selected().signal_changed().connect([this]() {
+        guint idx = m_drop_down.get_selected();
+        // Assuming: 0 = engine, 1 = human, 2 = spectator
+        black_is_engine = (idx == 0); 
+        // If it's a spectator, treat it as "engine" so the user can't move pieces
+        std::cout << "black is engine:" << black_is_engine << std::endl;
+    });
+
+    m_drop_down_white.property_selected().signal_changed().connect([this]() {
+        guint idx = m_drop_down_white.get_selected();
+        white_is_engine = (idx == 0);
+        std::cout << "white is engine:" << white_is_engine << std::endl;
+
+    });
+
 
 
 
@@ -191,6 +252,30 @@ ChessboardTab::ChessboardTab()
     auto click_gesture = Gtk::GestureClick::create();
     click_gesture->signal_pressed().connect(sigc::mem_fun(*this, &ChessboardTab::mouse_clicked));
     m_drawing_area.add_controller(click_gesture);
+
+
+
+
+    m_drop_down.property_selected().signal_changed().connect([this]() {
+        sync_player_types(); 
+    });
+
+    m_drop_down_white.property_selected().signal_changed().connect([this]() {
+        sync_player_types(); 
+    });
+    
+    m_engine_dispatcher.connect(sigc::mem_fun(*this, &ChessboardTab::on_engine_calculation_finished));
+
+    start_engine();
+    sync_player_types();
+
+
+
+
+
+
+
+
 }
 
 void ChessboardTab::on_flip_button_clicked() {
@@ -215,6 +300,18 @@ std::pair<int, int> ChessboardTab::visual_to_logical(int visual_row, int visual_
 }
 
 void ChessboardTab::mouse_clicked(int button, int x, int y) {
+
+    bool white_to_move = is_white_turn();
+    bool engine_is_thinking = (white_to_move && white_is_engine) || 
+                               (!white_to_move && black_is_engine);
+
+    if (engine_is_thinking) {
+        std::cout << "Board is frozen: Engine is thinking..." << std::endl;
+        return; // EXIT IMMEDIATELY - ignore the click
+    }
+
+
+
     int width  = m_drawing_area.get_width();
     int height = m_drawing_area.get_height();
 
@@ -280,7 +377,7 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
         }
         legal_pawn_move = false;
 
-        // Send the move to the engine
+        // Send the move to the rust engine
         std::vector<char> next_fen_buffer(256, 0);
         int32_t result = play_move_and_get_fen(
             fen_begin.c_str(),
@@ -292,7 +389,26 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
         if (result == 0) {
             fen_begin = std::string(next_fen_buffer.data());
             update_board_from_fen();
+            
+            // Trigger the engine if it is now the engine's turn
+            bool white_to_move = is_white_turn();
+            if ((white_to_move && white_is_engine) || (!white_to_move && black_is_engine)) {
+                trigger_engine_move();
+            }
+            
+            m_drawing_area.queue_draw();
+
+
             std::cout << "Played: " << uci_move << std::endl;
+
+            uci_move_list.push_back(uci_move);
+            std::cout << "[";
+                for (size_t i = 0; i < uci_move_list.size(); ++i) {
+                    std::cout << uci_move_list[i];
+                    if (i != uci_move_list.size() - 1) std::cout << ", ";
+                }
+                std::cout << "]\n";
+
         } else {
             std::cerr << "Engine rejected " << uci_move << ", code: " << result << std::endl;
         }
@@ -326,7 +442,67 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
 }
 
 
+bool ChessboardTab::is_white_turn() const {
+    // FEN looks like: "rnbqkbnr/... w KQkq -"
+    // The turn is the character after the first space.
+    size_t first_space = fen_begin.find(' ');
+    if (first_space != std::string::npos && first_space + 1 < fen_begin.length()) {
+        return fen_begin[first_space + 1] == 'w';
+    }
+    return true; // Default
+}
 
+
+
+std::string ChessboardTab::extract_move_from_bestmove(const char* bestmove_line) {
+    if (!bestmove_line) return "";
+
+    std::istringstream iss(bestmove_line);
+    std::string token, move;
+
+    // First token should be "bestmove"
+    if (!(iss >> token) || token != "bestmove") {
+        return "";
+    }
+
+    // Second token is the actual move
+    if (iss >> move) {
+        return move;
+    }
+
+    return "";
+}
+
+
+
+
+void ChessboardTab::sync_player_types() {
+        // 0 = engine, 1 = human
+    guint black_idx = m_drop_down.get_selected();
+    black_is_engine = (black_idx == 0);
+
+    guint white_idx = m_drop_down_white.get_selected();
+    white_is_engine = (white_idx == 0);
+
+    // Update Stack visibility
+    if (black_is_engine) 
+        m_black_stack_engine_or_human.set_visible_child("engine");
+    else 
+        m_black_stack_engine_or_human.set_visible_child("human");
+
+    // NEW logic: Kick off the engine if it's the current player's turn
+    bool white_to_move = is_white_turn();
+    
+    if ((white_to_move && white_is_engine) || (!white_to_move && black_is_engine)) {
+        // Only trigger if a calculation isn't already running
+        if (!m_engine_thread.joinable()) {
+            std::cout << "Kicking off engine move..." << std::endl;
+            trigger_engine_move();
+        }
+    }
+
+    std::cout << "Sync: WhiteEng=" << white_is_engine << " BlackEng=" << black_is_engine << std::endl;
+}
 
 void ChessboardTab::load_pieces() {
     std::vector<std::string> names = {"wP", "wR", "wN", "wB", "wQ", "wK", "bP", "bR", "bN", "bB", "bQ", "bK"};
@@ -496,6 +672,91 @@ std::pair<int, int> ChessboardTab::algebraic_to_logical(const std::string& sq) c
 
 
 
+
+
+void ChessboardTab::start_engine() {
+    // Replace with your actual path!
+    #ifdef _WIN32
+        const char* path = "C:/path/to/engine.exe";
+    #else
+        const char* path = "/home/wt/Documents/igel/igel";
+    #endif
+
+    m_engine = chess_engine_launch(path);
+    if (m_engine) {
+        chess_engine_send(m_engine, "uci");
+        chess_engine_send(m_engine, "isready");
+    }
+}
+
+// 2. The Background Worker (Rust calls happen here)
+void ChessboardTab::run_engine_calculation() {
+    if (!m_engine) return;
+
+    // Send the current board state to Rust
+    std::string pos_cmd = "position fen " + fen_begin;
+    chess_engine_send(m_engine, pos_cmd.c_str());
+
+    // Tell engine to think (get depth from your SpinButton)
+    int depth = m_black_depth_spin.get_value_as_int();
+    std::string go_cmd = "go depth " + std::to_string(depth);
+    chess_engine_send(m_engine, go_cmd.c_str());
+
+    // This blocks until Rust sees "bestmove"
+    char* raw_move = chess_engine_read_until(m_engine, "bestmove");
+    
+    if (raw_move) {
+        std::lock_guard<std::mutex> lock(m_engine_mutex);
+        // We use your helper to strip "bestmove " prefix
+        m_engine_best_move = extract_move_from_bestmove(raw_move);
+        
+        // IMPORTANT: Free the memory allocated by CString::into_raw in Rust
+        chess_engine_free_string(raw_move);
+    }
+
+    // Ping the UI thread that we are done
+    m_engine_dispatcher.emit();
+}
+
+// 3. The UI Callback (Updates the board)
+void ChessboardTab::on_engine_calculation_finished() {
+    if (m_engine_thread.joinable()) m_engine_thread.join();
+
+    std::string move_to_play;
+    {
+        std::lock_guard<std::mutex> lock(m_engine_mutex);
+        move_to_play = m_engine_best_move;
+    }
+
+    if (!move_to_play.empty()) {
+        std::vector<char> buffer(256, 0);
+        int32_t result = play_move_and_get_fen(fen_begin.c_str(), move_to_play.c_str(), buffer.data(), buffer.size());
+        
+        if (result == 0) {
+            fen_begin = std::string(buffer.data());
+            update_board_from_fen();
+            uci_move_list.push_back(move_to_play);
+            
+            // Check if it's the engine's turn AGAIN (for Engine vs Engine)
+            bool white_to_move = is_white_turn();
+            if ((white_to_move && white_is_engine) || (!white_to_move && black_is_engine)) {
+                trigger_engine_move();
+            }
+        }
+    }
+    m_drawing_area.queue_draw();
+}
+
+
+
+void ChessboardTab::trigger_engine_move() {
+    if (m_engine_thread.joinable()) m_engine_thread.join();
+    m_engine_thread = std::thread(&ChessboardTab::run_engine_calculation, this);
+}
+
+
+
+
 void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height) {
     if (width <= 0 || height <= 0 || !m_board_surface) {
         return;
@@ -620,4 +881,19 @@ void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, 
     }
 
     cr->restore();
+}
+
+
+ChessboardTab::~ChessboardTab() {
+    // 1. Stop the background thread
+    if (m_engine_thread.joinable()) {
+        m_engine_thread.join();
+    }
+
+    // 2. Shut down the Rust process and free memory
+    if (m_engine) {
+        chess_engine_terminate(m_engine);
+        chess_engine_destroy(m_engine);
+        m_engine = nullptr;
+    }
 }
