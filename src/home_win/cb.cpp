@@ -353,34 +353,51 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
 
     // 3) A piece is selected and the user clicked a DIFFERENT square -> move attempt
     if (m_select_row >= 0 && m_select_col >= 0) {
-        std::string from_sq   = logical_to_algebraic(m_select_row, m_select_col);
-        std::string to_sq     = logical_to_algebraic(logical_row,   logical_col);
+        std::string from_sq = logical_to_algebraic(m_select_row, m_select_col);
+        std::string to_sq   = logical_to_algebraic(logical_row,   logical_col);
         std::string from_piece = m_board_state[m_select_row][m_select_col];
 
-        bool is_pawn     = (from_piece.size() == 2 && from_piece[1] == 'P');
+        // Check if the clicked square is actually a legal destination
+        bool is_legal = false;
+        bool needs_promotion = false;
 
-        bool legal_pawn_move = false;
-
-        if ( abs((from_sq[0]-'0') - (to_sq[0]-'0')) == 1 && abs((from_sq[1]-'0') - (to_sq[1]-'0')) == 1) {
-            legal_pawn_move = true;
+        for (const auto& move : m_valid_destinations) {
+            // For normal moves, move == to_sq (e.g., "e4")
+            // For promotions, move starts with to_sq (e.g., "e8q" starts with "e8")
+            if (move.substr(0, 2) == to_sq) {
+                is_legal = true;
+                if (move.length() > 2) {
+                    needs_promotion = true;
+                }
+                break;
+            }
         }
 
-        bool to_last_rank = (to_sq.size() == 2 && (to_sq[1] == '8' || to_sq[1] == '1'));
+        if (!is_legal) {
+            // Not a legal move: deselect and stop
+            m_select_row = m_select_col = -1;
+            m_valid_destinations.clear();
+            m_drawing_area.queue_draw();
+            return;
+        }
 
+        // It is legal. Now check if we need to show the promotion dialog
         std::string uci_move = from_sq + to_sq;
+        bool is_pawn = (from_piece.size() == 2 && (from_piece[1] == 'P' || from_piece[1] == 'p'));
 
-        if (is_pawn && to_last_rank && legal_pawn_move) {
-            std::string prom = show_prom_alert();   // blocks until user picks
+        if (is_pawn && needs_promotion) {
+            std::string prom = show_prom_alert(); // blocks until user picks
             if (prom.empty()) {
-                // User closed the dialog -> cancel the move
+                // User cancelled or closed dialog
+                m_select_row = m_select_col = -1;
+                m_valid_destinations.clear();
                 m_drawing_area.queue_draw();
                 return;
             }
-            uci_move += prom;   // e.g. "e7e8q"
+            uci_move += prom; // e.g. "e7e8q"
         }
-        legal_pawn_move = false;
 
-        // Send the move to the rust engine
+        // Now execute the move
         std::vector<char> next_fen_buffer(256, 0);
         int32_t result = play_move_and_get_fen(
             fen_begin.c_str(),
@@ -399,29 +416,17 @@ void ChessboardTab::mouse_clicked(int button, int x, int y) {
                 trigger_engine_move();
             }
             
-            m_drawing_area.queue_draw();
-
-
-            std::cout << "Played: " << uci_move << std::endl;
-
             uci_move_list.push_back(uci_move);
-            std::cout << "[";
-                for (size_t i = 0; i < uci_move_list.size(); ++i) {
-                    std::cout << uci_move_list[i];
-                    if (i != uci_move_list.size() - 1) std::cout << ", ";
-                }
-                std::cout << "]\n";
-
         } else {
             std::cerr << "Engine rejected " << uci_move << ", code: " << result << std::endl;
         }
 
-        // Clear selection
+        // Clear selection and redraw
         m_select_row = m_select_col = -1;
         m_valid_destinations.clear();
         m_drawing_area.queue_draw();
         return;
-    }
+    }                   
 
     // 4) Nothing selected -> select a piece (if square has one)
     if (m_board_state[logical_row][logical_col] != "  ") {
