@@ -156,10 +156,12 @@ ChessboardTab::ChessboardTab()
     auto label_depth = Gtk::make_managed<Gtk::Label>("Depth:");
     m_black_depth_spin.set_range(1, 30);
     m_black_depth_spin.set_value(15);
-
+    m_black_depth_spin.set_increments(1, 5);
+    
     auto label_hash = Gtk::make_managed<Gtk::Label>("Hash (MB):");
     m_black_hash_spin.set_range(16, 2048);
     m_black_hash_spin.set_value(128);
+    m_black_hash_spin.set_increments(1, 5);
 
     m_black_engine_box.append(*label_depth);
     m_black_engine_box.append(m_black_depth_spin);
@@ -170,6 +172,7 @@ ChessboardTab::ChessboardTab()
     auto label_limit = Gtk::make_managed<Gtk::Label>("Time Limit (sec):");
     m_black_limit_spin.set_range(1, 3600);
     m_black_limit_spin.set_value(60);
+    m_black_time_spin.set_increments(1, 5);
     
     m_black_human_box.append(*label_limit);
     m_black_human_box.append(m_black_limit_spin);
