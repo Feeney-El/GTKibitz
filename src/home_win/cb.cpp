@@ -685,7 +685,7 @@ std::pair<int, int> ChessboardTab::algebraic_to_logical(const std::string& sq) c
 void ChessboardTab::start_engine() {
     // Replace with your actual path!
     #ifdef _WIN32
-    const char* path = "C:/path/to/engine.exe";
+    const char* path = "C:/Users/Lenovo/Documents/engine/Raphael-4.2.0-Windows-avx2.exe";
     #elif defined(__APPLE__)
         const char* path = "/Users/tao/Documents/Patricia-5/engine/patricia";
     #else
