@@ -75,7 +75,7 @@ protected:
 
 
 
-    std::map<std::string, Glib::RefPtr<Gdk::Texture>> m_pieces;
+    std::map<std::string, Cairo::RefPtr<Cairo::ImageSurface>> m_pieces;
 
 
     Gtk::Grid m_grid;

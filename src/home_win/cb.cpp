@@ -1,6 +1,8 @@
 #include "cb.h"
 #include "chess_logic_rs.h"
 #include <algorithm>
+#include <gdkmm/pixbuf.h>
+#include <gdkmm/texture.h>
 #include <gtkmm/enums.h>
 #include <gtkmm/stringlist.h>
 #include <iostream>
@@ -17,7 +19,7 @@ ChessboardTab::ChessboardTab()
     
     set_margin(10);
     set_wide_handle(true); // Makes the divider line easier to grab and drag
-
+	
     try {
         m_board_surface = Cairo::ImageSurface::create_from_png("static/board/wood4.png");
     } catch (const Glib::Error& ex) {
@@ -518,8 +520,19 @@ void ChessboardTab::load_pieces() {
     for (const auto& name : names) {
         std::string path = "static/piece/fresca/" + name + ".svg";
         try {
-            auto file = Gio::File::create_for_path(path);
-            m_pieces[name] = Gdk::Texture::create_from_file(file);
+
+
+            auto pixbuf = Gdk::Pixbuf::create_from_file(path, 512,512, true);
+            auto texture = Gdk::Texture::create_for_pixbuf(pixbuf);
+            int w = texture->get_width();
+            int h = texture->get_height();
+
+            // 2. Store the crisp 512x512 surface
+            auto surface = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, w, h);
+            texture->download(surface->get_data(), surface->get_stride());
+            surface->mark_dirty();
+
+            m_pieces[name] = surface;
         } catch (const std::exception& e) {
             std::cerr << "Failed to load piece asset: " << path << " -> " << e.what() << std::endl;
         }
@@ -792,6 +805,41 @@ void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, 
     cr->set_source(m_board_surface, 0, 0);
     cr->paint();
 
+
+    if (!uci_move_list.empty()) {
+
+        std::cout << "green last two square" << uci_move_list.back() << std::endl;
+
+        const std::string& last_move = uci_move_list.back();
+        std::string from_sq = last_move.substr(0,2);
+        std::string to_sq = last_move.substr(2,2);
+
+        auto [from_r, from_c] = algebraic_to_logical(from_sq);
+        auto [to_r, to_c] = algebraic_to_logical(to_sq);
+
+        auto [v_from_r, v_from_c] = visual_to_logical(from_r, from_c);
+        auto [v_to_r, v_to_c] = visual_to_logical(to_r, to_c);
+
+        double sq_w = m_board_surface->get_width()/8.0;
+        double sq_h = m_board_surface->get_height()/8.0;
+
+        cr -> save();
+
+        cr -> set_source_rgba(0, 0.8, 0.2, 0.3);
+
+        cr-> rectangle(v_from_c*sq_w, v_from_r*sq_h, sq_w, sq_h);
+
+        cr-> fill();
+
+        cr->rectangle(v_to_c * sq_w, v_to_r * sq_h, sq_w, sq_h);
+        cr->fill();
+
+        cr->restore();
+
+    }
+
+
+
     if (m_select_row >= 0 && m_select_col >= 0 && m_select_row < 8 && m_select_col < 8) {
         auto [highlight_visual_row, highlight_visual_col] = visual_to_logical(m_select_row, m_select_col);
 
@@ -870,26 +918,24 @@ void ChessboardTab::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, 
 
                 auto it = m_pieces.find(piece_code);
                 if (it != m_pieces.end() && it->second) {
-                    auto texture = it->second;
+                    auto surface = it->second; // It is already a Cairo::ImageSurface!
 
                     cr->save();
 
-                    double pos_x = visual_col * square_width;   
+                    double pos_x = visual_col * square_width;
                     double pos_y = visual_row * square_height;
                     cr->translate(pos_x, pos_y);
 
-                    double piece_scale_x = square_width / texture->get_width();
-                    double piece_scale_y = square_height / texture->get_height();
+                    double piece_scale_x = square_width / surface->get_width();
+                    double piece_scale_y = square_height / surface->get_height();
                     cr->scale(piece_scale_x, piece_scale_y);
 
-                    GdkPixbuf* raw = gdk_pixbuf_get_from_texture(texture->gobj());
-                    if (raw) {
-                        auto pixbuf = Glib::wrap(raw);
-                        Gdk::Cairo::set_source_pixbuf(cr, pixbuf, 0, 0);
-                    }
-
+                    // Set source directly to the Cairo surface (no Pixbuf needed!)
+                    cr->set_source(surface, 0, 0);
                     cr->paint();
+
                     cr->restore();
+
                 }
             }
         }
