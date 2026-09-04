@@ -1,0 +1,467 @@
+#define _USE_MATH_DEFINES
+#include "chessboardWidget.h"
+#include "chess_logic_rs.h" // Rust FFI bindings
+
+#include <cairomm/surface.h>
+#include <exception>
+#include <gdkmm/pixbuf.h>
+#include <gdkmm/texture.h>
+#include <glibmm/main.h>
+#include <iostream>
+#include <sstream>
+
+#include <cmath>
+
+#include <algorithm>
+#include <string>
+#include <vector>
+
+ChessboardWidget::ChessboardWidget() {
+    set_hexpand(true);
+    set_vexpand(true);
+    set_size_request(300, 300);
+
+    // 1. Load Board Surface
+    try {
+        m_board_surface = Cairo::ImageSurface::create_from_png("static/board/wood4.png");
+    } catch (const Glib::Error& ex) {
+        std::cerr << "Failed to load board background: " << ex.what() << std::endl;
+    }
+
+    // 2. Load 512x512 Crisp SVG Pieces
+    load_pieces();
+
+    // 3. Set Default Starting Position
+    set_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+
+    // 4. Setup Draw Callback
+    set_draw_func(sigc::mem_fun(*this, &ChessboardWidget::on_draw));
+
+    // 5. Setup Mouse Click Gesture
+    auto click_gesture = Gtk::GestureClick::create();
+    click_gesture->signal_pressed().connect(
+        sigc::mem_fun(*this, &ChessboardWidget::on_mouse_clicked)
+    );
+    add_controller(click_gesture);
+}
+
+
+
+
+
+
+
+void ChessboardWidget::load_pieces() {
+
+    std::vector<std::string> names ={
+        "wP", "wR", "wN", "wB", "wQ", "wK",
+        "bP", "bR", "bN", "bB", "bQ", "bK",
+    };
+
+
+
+    for (const auto& piece_name: names) {
+
+        std::string path = "static/piece/fresca/" + piece_name + ".svg";
+
+        try {
+            auto pixbuf = Gdk::Pixbuf::create_from_file(path, 64, 64, true);
+            auto texture = Gdk::Texture::create_for_pixbuf(pixbuf);
+            int w = texture -> get_width();
+            int h = texture -> get_height();
+            auto surface = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, w, h);
+            texture -> download(surface->get_data(), surface->get_stride());
+            
+            surface-> mark_dirty();
+            
+            m_pieces[piece_name] = surface;
+            
+
+        } catch (const std::exception& e) {
+            
+            std::cerr << "Failed to load pieces: " << path << e.what() << std::endl;
+        }
+
+    }
+}
+
+
+
+void ChessboardWidget::set_fen(const std::string& fen) {
+    m_fen = fen;
+    update_board_from_fen();
+    clear_selection();
+    queue_draw();
+    
+}
+
+
+
+void ChessboardWidget::flip_board() {
+    m_is_flipped = !m_is_flipped;
+    clear_selection();
+    queue_draw();
+    
+}
+
+
+void ChessboardWidget::clear_selection() {
+    m_select_col = -1;
+    m_select_row = -1;
+    m_valid_destinations.clear();
+}
+
+bool ChessboardWidget::play_move(const std::string& uci_move) {
+    
+    std::vector<char> next_fen_buffer(256, 0);
+    int32_t result = play_move_and_get_fen(m_fen.c_str(), uci_move.c_str(), next_fen_buffer.data(), next_fen_buffer.size());
+    
+    if (result == 0) {
+        m_fen = std::string(next_fen_buffer.data());
+        m_uci_move_list.push_back(uci_move);
+        
+        update_board_from_fen();
+        clear_selection();
+        queue_draw();
+        return true;
+    }
+    return false;
+    
+}
+
+
+
+void ChessboardWidget::update_board_from_fen() {
+    for (int r = 0; r < 8; ++r) {
+        for (int c = 0; c < 8; ++c) {
+            m_board_state[r][c] = "";
+        }
+    }
+    
+    std::vector<uint8_t> board_buffer(128);
+    int32_t result = get_board_array(m_fen.c_str(), board_buffer.data(), board_buffer.size());
+    
+    if (result == 0) {
+        for (int r = 0; r < 8; ++r) {
+            for (int c = 0; c < 8; ++c) {
+                size_t idx = (r * 8 + c) * 2;
+                char color = static_cast<char>(board_buffer[idx]);
+                char role  = static_cast<char>(board_buffer[idx + 1]);
+                m_board_state[r][c] = std::string{color, role};
+            }
+        }
+    }
+}
+
+std::string ChessboardWidget::logical_to_algebraic(int row, int col) const {
+    char file = 'a' + col;
+    char rank = '8' - row;
+    return std::string{file, rank};
+}
+
+std::pair<int, int> ChessboardWidget::algebraic_to_logical(const std::string& sq) const {
+    if (sq.size() < 2) return {-1, -1};
+    return {'8' - sq[1], sq[0] - 'a'};
+}
+
+std::pair<int, int> ChessboardWidget::visual_to_logical(int visual_row, int visual_col) const {
+    if (m_is_flipped) {
+        return {7 - visual_row, 7 - visual_col};
+    }
+    return {visual_row, visual_col};
+}
+
+std::vector<std::string> ChessboardWidget::get_valid_moves(const std::string& fen, const std::string& from_sq) {
+    std::vector<char> buffer(4096, 0);
+    int32_t result = generate_valid_move(fen.c_str(), buffer.data(), buffer.size());
+    std::vector<std::string> destinations;
+    
+    if (result == 0) {
+        std::istringstream iss(buffer.data());
+        std::string mv;
+        while (iss >> mv) {
+            if (mv.size() >= 4 && mv.substr(0, 2) == from_sq) {
+                destinations.push_back(mv.substr(2));
+            }
+        }
+    }
+    destinations.erase(std::unique(destinations.begin(), destinations.end()), destinations.end());
+    return destinations;
+}
+
+std::string ChessboardWidget::show_prom_alert() {
+    std::string chosen;
+    auto alert_window = std::make_shared<Gtk::Window>();
+    alert_window->set_title("Pawn Promotion");
+    alert_window->set_default_size(320, 100);
+    alert_window->set_modal(true);
+    
+    if (auto parent = dynamic_cast<Gtk::Window*>(this->get_root())) {
+        alert_window->set_transient_for(*parent);
+    }
+    
+    auto main_box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 15);
+    auto btn_box  = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 10);
+    auto label    = Gtk::make_managed<Gtk::Label>("Promote pawn to:");
+    
+    main_box->set_margin(15);
+    btn_box->set_halign(Gtk::Align::CENTER);
+    main_box->append(*label);
+    main_box->append(*btn_box);
+    
+    const std::vector<std::pair<std::string, std::string>> options = {
+        {"Queen", "q"}, {"Rook", "r"}, {"Bishop", "b"}, {"Knight", "n"}
+    };
+    
+    auto loop = Glib::MainLoop::create();
+    for (const auto& [name, code] : options) {
+        auto btn = Gtk::make_managed<Gtk::Button>(name);
+        btn->signal_clicked().connect([alert_window, &chosen, code, loop]() {
+            chosen = code;
+            alert_window->hide();
+            loop->quit();
+        });
+        btn_box->append(*btn);
+    }
+    
+    alert_window->set_child(*main_box);
+    alert_window->show();
+    loop->run();
+    alert_window->hide();
+    
+    return chosen;
+}
+
+void ChessboardWidget::on_mouse_clicked(int /* n_press */, double x, double y) {
+    if (!m_board_surface) return;
+    
+    int width  = get_width();
+    int height = get_height();
+    
+    double scale_x = static_cast<double>(width)  / m_board_surface->get_width();
+    double scale_y = static_cast<double>(height) / m_board_surface->get_height();
+    double scaled  = std::min(scale_x, scale_y);
+    
+    double top_left_x = (width  - m_board_surface->get_width()  * scaled) / 2.0;
+    double top_left_y = (height - m_board_surface->get_height() * scaled) / 2.0;
+    double sq_len     = (m_board_surface->get_width() * scaled) / 8.0;
+    
+    int v_col = static_cast<int>(std::floor((x - top_left_x) / sq_len));
+    int v_row = static_cast<int>(std::floor((y - top_left_y) / sq_len));
+    
+    // 1. Off-board click
+    if (v_col < 0 || v_col > 7 || v_row < 0 || v_row > 7) {
+        clear_selection();
+        queue_draw();
+        return;
+    }
+    
+    auto [log_row, log_col] = visual_to_logical(v_row, v_col);
+    
+    // 2. Clicked same square -> deselect
+    if (m_select_row == log_row && m_select_col == log_col) {
+        clear_selection();
+        queue_draw();
+        return;
+    }
+    
+    // 3. Move attempt
+    if (m_select_row >= 0 && m_select_col >= 0) {
+        std::string from_sq = logical_to_algebraic(m_select_row, m_select_col);
+        std::string to_sq   = logical_to_algebraic(log_row, log_col);
+        std::string piece   = m_board_state[m_select_row][m_select_col];
+        
+        bool is_legal = false;
+        bool needs_prom = false;
+        
+        for (const auto& dest : m_valid_destinations) {
+            if (dest.substr(0, 2) == to_sq) {
+                is_legal = true;
+                if (dest.length() > 2) needs_prom = true;
+                break;
+            }
+        }
+        
+        if (!is_legal) {
+            clear_selection();
+            queue_draw();
+            return;
+        }
+        
+        std::string uci_move = from_sq + to_sq;
+        bool is_pawn = (piece.size() == 2 && (piece[1] == 'P' || piece[1] == 'p'));
+        if (is_pawn && needs_prom) {
+            std::string prom = show_prom_alert();
+            if (prom.empty()) {
+                clear_selection();
+                queue_draw();
+                return;
+            }
+            uci_move += prom;
+        }
+        
+        if (play_move(uci_move)) {
+            // Emit signal to parent tab (PlayTab or AnalyzeTab)
+            m_signal_move_played.emit(uci_move);
+        }
+        return;
+    }
+    
+    // 4. Select piece
+    if (m_board_state[log_row][log_col] != "  " && !m_board_state[log_row][log_col].empty()) {
+        m_select_row = log_row;
+        m_select_col = log_col;
+        m_valid_destinations = get_valid_moves(m_fen, logical_to_algebraic(log_row, log_col));
+    } else {
+        clear_selection();
+    }
+    queue_draw();
+}
+
+void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height) {
+    if (width <= 0 || height <= 0 || !m_board_surface) return;
+    
+    cr->save();
+    
+    double scale_x = static_cast<double>(width)  / m_board_surface->get_width();
+    double scale_y = static_cast<double>(height) / m_board_surface->get_height();
+    double scaled  = std::min(scale_x, scale_y);
+    
+    double offset_x = (width  - m_board_surface->get_width()  * scaled) / 2.0;
+    double offset_y = (height - m_board_surface->get_height() * scaled) / 2.0;
+    
+    cr->translate(offset_x, offset_y);
+    cr->scale(scaled, scaled);
+    
+    // 1. Draw Background Board
+    cr->set_source(m_board_surface, 0, 0);
+    cr->paint();
+    
+    double sq_w = m_board_surface->get_width()  / 8.0;
+    double sq_h = m_board_surface->get_height() / 8.0;
+    
+    // 2. Highlight Last Move
+    if (!m_uci_move_list.empty()) {
+        const std::string& last = m_uci_move_list.back();
+        if (last.length() >= 4) {
+            auto [fr, fc] = algebraic_to_logical(last.substr(0, 2));
+            auto [tr, tc] = algebraic_to_logical(last.substr(2, 2));
+            auto [vfr, vfc] = visual_to_logical(fr, fc);
+            auto [vtr, vtc] = visual_to_logical(tr, tc);
+            
+            cr->save();
+            cr->set_source_rgba(0.0, 0.8, 0.2, 0.3);
+            cr->rectangle(vfc * sq_w, vfr * sq_h, sq_w, sq_h);
+            cr->fill();
+            cr->rectangle(vtc * sq_w, vtr * sq_h, sq_w, sq_h);
+            cr->fill();
+            cr->restore();
+        }
+    }
+    
+    // 3. Highlight Selected Square
+    if (m_select_row >= 0 && m_select_col >= 0) {
+        auto [vr, vc] = visual_to_logical(m_select_row, m_select_col);
+        cr->save();
+        cr->set_source_rgba(0.0, 1.0, 0.0, 0.2);
+        cr->rectangle(vc * sq_w, vr * sq_h, sq_w, sq_h);
+        cr->fill();
+        cr->restore();
+    }
+    
+    // 4. Draw Valid Destination Dots/Boxes
+    for (const auto& dest : m_valid_destinations) {
+        auto [dr, dc] = algebraic_to_logical(dest);
+        if (dr < 0 || dr > 7 || dc < 0 || dc > 7) continue;
+        
+        auto [vr, vc] = visual_to_logical(dr, dc);
+        std::string piece = m_board_state[dr][dc];
+        bool is_capture = !piece.empty() && piece != "  " && piece != " ";
+        
+        cr->save();
+        if (is_capture) {
+            double line_w = sq_w * 0.08;
+            cr->set_line_width(line_w);
+            cr->set_source_rgba(1.0, 0.0, 0.0, 0.35);
+            cr->rectangle(vc * sq_w + line_w / 2.0, vr * sq_h + line_w / 2.0,
+                          sq_w - line_w, sq_h - line_w);
+            cr->stroke();
+        } else {
+            cr->set_source_rgba(0.0, 1.0, 0.0, 0.25);
+            cr->arc((vc + 0.5) * sq_w, (vr + 0.5) * sq_h, sq_w * 0.15, 0.0, 2.0 * M_PI);
+            cr->fill();
+        }
+        cr->restore();
+    }
+    
+    // 5. Draw Pieces
+    for (int vr = 0; vr < 8; ++vr) {
+        for (int vc = 0; vc < 8; ++vc) {
+            auto [lr, lc] = visual_to_logical(vr, vc);
+            std::string code = m_board_state[lr][lc];
+            if (code.empty()) continue;
+            
+            auto it = m_pieces.find(code);
+            if (it != m_pieces.end() && it->second) {
+                auto surface = it->second;
+                cr->save();
+                cr->translate(vc * sq_w, vr * sq_h);
+                cr->scale(sq_w / surface->get_width(), sq_h / surface->get_height());
+                cr->set_source(surface, 0, 0);
+                cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_BEST);
+                cr->paint();
+                cr->restore();
+            }
+        }
+    }
+    
+    cr->restore();
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
