@@ -1,5 +1,7 @@
 #pragma once
+#include "src/home_win/chessboardWidget.h"
 #include <gtkmm.h>
+#include <gtkmm/paned.h>
 
 
 class AnalyzeTab : public Gtk::Box  {
@@ -10,8 +12,8 @@ public:
 
 
 protected:
-
+    ChessboardWidget m_board_analyze;
     Gtk::Label m_label;
-
+    Gtk::Paned m_analyze_pane;
 
 };

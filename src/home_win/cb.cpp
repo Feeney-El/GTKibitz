@@ -217,7 +217,7 @@ void ChessboardTab::sync_player_types() {
 
 void ChessboardTab::start_engine() {
     #ifdef _WIN32
-    const char* path = "C:/Users/Lenovo/Documents/engine/Raphael-4.2.0-Windows-avx2.exe";
+    const char* path = "C:/Users/wangt/Documents/engine/Raphael-4.2.0-Windows-avx2.exe";
     #elif defined(__APPLE__)
     const char* path = "/Users/tao/Documents/Patricia-5/engine/patricia";
     #else
