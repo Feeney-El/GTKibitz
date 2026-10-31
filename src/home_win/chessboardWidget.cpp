@@ -51,6 +51,19 @@ ChessboardWidget::ChessboardWidget() {
 
 
 
+ChessboardWidget::~ChessboardWidget() {
+    if (m_anim_connection) {
+        m_anim_connection.disconnect();
+    }
+}
+
+
+
+
+
+
+
+
 void ChessboardWidget::load_pieces() {
 
     std::vector<std::string> names ={
@@ -88,6 +101,13 @@ void ChessboardWidget::load_pieces() {
 
 
 void ChessboardWidget::set_fen(const std::string& fen) {
+    // Cancel any ongoing animation
+    if (m_anim_connection) {
+        m_anim_connection.disconnect();
+    }
+    m_animating = false;
+    m_anim_timer = nullptr;
+
     m_fen = fen;
     update_board_from_fen();
     clear_selection();
@@ -112,16 +132,60 @@ void ChessboardWidget::clear_selection() {
 }
 
 bool ChessboardWidget::play_move(const std::string& uci_move) {
-    
+    // Cancel any ongoing animation
+    if (m_anim_connection) {
+        m_anim_connection.disconnect();
+    }
+    m_animating = false;
+    m_anim_timer = nullptr;
+
+    // Capture pre-move board state so we know which piece is moving
+    std::string old_state[8][8];
+    for (int r = 0; r < 8; ++r)
+        for (int c = 0; c < 8; ++c)
+            old_state[r][c] = m_board_state[r][c];
+
     std::vector<char> next_fen_buffer(256, 0);
     int32_t result = play_move_and_get_fen(m_fen.c_str(), uci_move.c_str(), next_fen_buffer.data(), next_fen_buffer.size());
-    
+
     if (result == 0) {
+        // Determine the moving piece from the pre-move state
+        std::string from_sq = uci_move.substr(0, 2);
+        auto [from_row, from_col] = algebraic_to_logical(from_sq);
+        std::string moving_piece;
+        if (from_row >= 0 && from_row < 8 && from_col >= 0 && from_col < 8) {
+            moving_piece = old_state[from_row][from_col];
+        }
+
         m_fen = std::string(next_fen_buffer.data());
         m_uci_move_list.push_back(uci_move);
-        
+
         update_board_from_fen();
         clear_selection();
+
+        // Start animation for the moving piece
+        if (moving_piece.length() == 2) {
+            std::string to_sq = uci_move.substr(2, 2);
+            auto [to_row, to_col] = algebraic_to_logical(to_sq);
+            if (from_row >= 0 && from_row < 8 && from_col >= 0 && from_col < 8 &&
+                to_row >= 0 && to_row < 8 && to_col >= 0 && to_col < 8) {
+
+                auto [from_vrow, from_vcol] = visual_to_logical(from_row, from_col);
+                auto [to_vrow, to_vcol]     = visual_to_logical(to_row, to_col);
+
+                m_anim_piece     = moving_piece;
+                m_anim_from_vrow = from_vrow;
+                m_anim_from_vcol = from_vcol;
+                m_anim_to_vrow   = to_vrow;
+                m_anim_to_vcol   = to_vcol;
+                m_anim_progress  = 0.0;
+                m_animating      = true;
+                m_anim_timer     = Glib::Timer::create();
+                m_anim_timer->start();
+                m_anim_connection = Glib::timeout_connect(sigc::mem_fun(*this, &ChessboardWidget::on_animate), 16); // ~60 FPS
+            }
+        }
+
         queue_draw();
         return true;
     }
@@ -318,6 +382,24 @@ void ChessboardWidget::on_mouse_clicked(int /* n_press */, double x, double y) {
     queue_draw();
 }
 
+bool ChessboardWidget::on_animate() {
+    double elapsed = m_anim_timer->elapsed();
+    constexpr double duration = 0.35; // 350 ms
+
+    m_anim_progress = elapsed / duration;
+
+    if (m_anim_progress >= 1.0) {
+        m_anim_progress = 1.0;
+        m_animating = false;
+        m_anim_connection.disconnect();
+        m_anim_timer = nullptr;
+        queue_draw(); // Final clean draw without animation overlay
+        return false; // Stop timer
+    }
+    queue_draw();
+    return true; // Continue
+}
+
 void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height) {
     if (width <= 0 || height <= 0 || !m_board_surface) return;
     
@@ -397,6 +479,13 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
     // 5. Draw Pieces
     for (int vr = 0; vr < 8; ++vr) {
         for (int vc = 0; vc < 8; ++vc) {
+            // During animation, skip the destination square — the moving
+            // piece is overlaid separately at the interpolated position.
+            if (m_animating && m_anim_progress < 1.0 &&
+                vr == m_anim_to_vrow && vc == m_anim_to_vcol) {
+                continue;
+            }
+
             auto [lr, lc] = visual_to_logical(vr, vc);
             std::string code = m_board_state[lr][lc];
             if (code.empty()) continue;
@@ -412,6 +501,28 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
                 cr->paint();
                 cr->restore();
             }
+        }
+    }
+
+    // 6. Draw moving piece at interpolated position (during animation)
+    if (m_animating && m_anim_progress < 1.0 && !m_anim_piece.empty()) {
+        // Smoothstep easing for a natural feel
+        double t = m_anim_progress;
+        t = t * t * (3.0 - 2.0 * t);
+
+        double interp_vrow = m_anim_from_vrow + (m_anim_to_vrow - m_anim_from_vrow) * t;
+        double interp_vcol = m_anim_from_vcol + (m_anim_to_vcol - m_anim_from_vcol) * t;
+
+        auto it = m_pieces.find(m_anim_piece);
+        if (it != m_pieces.end() && it->second) {
+            auto surface = it->second;
+            cr->save();
+            cr->translate(interp_vcol * sq_w, interp_vrow * sq_h);
+            cr->scale(sq_w / surface->get_width(), sq_h / surface->get_height());
+            cr->set_source(surface, 0, 0);
+            cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_BEST);
+            cr->paint();
+            cr->restore();
         }
     }
     
