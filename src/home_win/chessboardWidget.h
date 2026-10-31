@@ -8,6 +8,7 @@
 #include <gtkmm/label.h>
 #include <cairomm/cairomm.h>
 #include <sigc++/sigc++.h>
+#include <glibmm/timer.h>
 #include <string>
 #include <vector>
 #include <map>
@@ -16,7 +17,7 @@
 class ChessboardWidget : public Gtk::DrawingArea {
 public:
     ChessboardWidget();
-    virtual ~ChessboardWidget() = default;
+    virtual ~ChessboardWidget();
 
     // Public API to control the board from outside
     void set_fen(const std::string& fen);
@@ -41,6 +42,7 @@ private:
     void load_pieces();
     void update_board_from_fen();
     std::string show_prom_alert();
+    bool on_animate();
 
     // Coordinate helpers
     std::string logical_to_algebraic(int row, int col) const;
@@ -63,4 +65,15 @@ private:
 
     // Signal
     sigc::signal<void(const std::string&)> m_signal_move_played;
+
+    // Animation state
+    bool m_animating = false;
+    double m_anim_progress = 0.0;
+    int m_anim_from_vrow = -1;
+    int m_anim_from_vcol = -1;
+    int m_anim_to_vrow = -1;
+    int m_anim_to_vcol = -1;
+    std::string m_anim_piece;
+    Glib::RefPtr<Glib::Timer> m_anim_timer;
+    sigc::connection m_anim_connection;
 };
