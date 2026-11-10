@@ -8,7 +8,7 @@
 #include <gtkmm/label.h>
 #include <cairomm/cairomm.h>
 #include <sigc++/sigc++.h>
-#include <glibmm/timer.h>
+#include <chrono>
 #include <string>
 #include <vector>
 #include <map>
@@ -20,7 +20,10 @@ public:
     virtual ~ChessboardWidget();
 
     // Public API to control the board from outside
-    void set_fen(const std::string& fen);
+    // Replaces the position. Returns false, leaving the board untouched, when the
+    // FEN cannot be parsed into a legal position — the Rust side aborts the process
+    // on such a FEN rather than reporting an error, so it must never reach it.
+    bool set_fen(const std::string& fen);
     std::string get_fen() const { return m_fen; }
 
     bool play_move(const std::string& uci_move); // Call this when the engine plays
@@ -66,14 +69,22 @@ private:
     // Signal
     sigc::signal<void(const std::string&)> m_signal_move_played;
 
+    // A piece whose draw position is interpolated while a move animates.
+    // Castling animates two of them. Vector order is draw order, so the rook is
+    // stored first and the king last: the king renders on top where their paths
+    // cross near the f/d file.
+    struct AnimatedPiece {
+        std::string code;
+        int from_vrow = -1;
+        int from_vcol = -1;
+        int to_vrow   = -1;
+        int to_vcol   = -1;
+    };
+
     // Animation state
     bool m_animating = false;
     double m_anim_progress = 0.0;
-    int m_anim_from_vrow = -1;
-    int m_anim_from_vcol = -1;
-    int m_anim_to_vrow = -1;
-    int m_anim_to_vcol = -1;
-    std::string m_anim_piece;
-    Glib::RefPtr<Glib::Timer> m_anim_timer;
+    std::vector<AnimatedPiece> m_anim_pieces;
+    std::chrono::steady_clock::time_point m_anim_start;
     sigc::connection m_anim_connection;
 };

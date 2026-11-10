@@ -1,5 +1,6 @@
 #define _USE_MATH_DEFINES
 #include "chessboardWidget.h"
+#include "castling.h"         // rook squares of a castling move
 #include "chess_logic_rs.h" // Rust FFI bindings
 
 #include <cairomm/surface.h>
@@ -45,24 +46,11 @@ ChessboardWidget::ChessboardWidget() {
     add_controller(click_gesture);
 }
 
-
-
-
-
-
-
 ChessboardWidget::~ChessboardWidget() {
     if (m_anim_connection) {
         m_anim_connection.disconnect();
     }
 }
-
-
-
-
-
-
-
 
 void ChessboardWidget::load_pieces() {
 
@@ -70,8 +58,6 @@ void ChessboardWidget::load_pieces() {
         "wP", "wR", "wN", "wB", "wQ", "wK",
         "bP", "bR", "bN", "bB", "bQ", "bK",
     };
-
-
 
     for (const auto& piece_name: names) {
 
@@ -98,24 +84,30 @@ void ChessboardWidget::load_pieces() {
     }
 }
 
+bool ChessboardWidget::set_fen(const std::string& fen) {
+    // Validate first: the Rust side aborts the process on a FEN it cannot parse,
+    // so an unreadable one must never be stored or reach generate_valid_move.
+    std::vector<uint8_t> probe(128);
+    if (get_board_array(fen.c_str(), probe.data(), probe.size()) != 0) {
+        return false;
+    }
 
-
-void ChessboardWidget::set_fen(const std::string& fen) {
     // Cancel any ongoing animation
     if (m_anim_connection) {
         m_anim_connection.disconnect();
     }
     m_animating = false;
-    m_anim_timer = nullptr;
+    m_anim_pieces.clear();
 
     m_fen = fen;
     update_board_from_fen();
     clear_selection();
+    // A new position has no last move: drop the previous one's highlight.
+    m_uci_move_list.clear();
     queue_draw();
-    
+
+    return true;
 }
-
-
 
 void ChessboardWidget::flip_board() {
     m_is_flipped = !m_is_flipped;
@@ -123,7 +115,6 @@ void ChessboardWidget::flip_board() {
     queue_draw();
     
 }
-
 
 void ChessboardWidget::clear_selection() {
     m_select_col = -1;
@@ -137,7 +128,7 @@ bool ChessboardWidget::play_move(const std::string& uci_move) {
         m_anim_connection.disconnect();
     }
     m_animating = false;
-    m_anim_timer = nullptr;
+    m_anim_pieces.clear();
 
     // Capture pre-move board state so we know which piece is moving
     std::string old_state[8][8];
@@ -163,7 +154,7 @@ bool ChessboardWidget::play_move(const std::string& uci_move) {
         update_board_from_fen();
         clear_selection();
 
-        // Start animation for the moving piece
+        // Start the animation: the moving piece, plus the rook when castling
         if (moving_piece.length() == 2) {
             std::string to_sq = uci_move.substr(2, 2);
             auto [to_row, to_col] = algebraic_to_logical(to_sq);
@@ -173,16 +164,25 @@ bool ChessboardWidget::play_move(const std::string& uci_move) {
                 auto [from_vrow, from_vcol] = visual_to_logical(from_row, from_col);
                 auto [to_vrow, to_vcol]     = visual_to_logical(to_row, to_col);
 
-                m_anim_piece     = moving_piece;
-                m_anim_from_vrow = from_vrow;
-                m_anim_from_vcol = from_vcol;
-                m_anim_to_vrow   = to_vrow;
-                m_anim_to_vcol   = to_vcol;
+                // A castling move is the only one that relocates two pieces, and
+                // its UCI string names just the king — the rook's squares have to
+                // be derived. It goes in first so the king is drawn on top of it.
+                if (auto rook = castling_rook_squares(moving_piece, {from_row, from_col},
+                                                     {to_row, to_col})) {
+                    const std::string& rook_piece = old_state[rook->from.first][rook->from.second];
+                    if (rook_piece.length() == 2 && (rook_piece[1] == 'R' || rook_piece[1] == 'r')) {
+                        auto [rook_from_vrow, rook_from_vcol] = visual_to_logical(rook->from.first, rook->from.second);
+                        auto [rook_to_vrow, rook_to_vcol]     = visual_to_logical(rook->to.first, rook->to.second);
+                        m_anim_pieces.push_back({rook_piece, rook_from_vrow, rook_from_vcol,
+                                                 rook_to_vrow, rook_to_vcol});
+                    }
+                }
+
+                m_anim_pieces.push_back({moving_piece, from_vrow, from_vcol, to_vrow, to_vcol});
                 m_anim_progress  = 0.0;
                 m_animating      = true;
-                m_anim_timer     = Glib::Timer::create();
-                m_anim_timer->start();
-                m_anim_connection = Glib::timeout_connect(sigc::mem_fun(*this, &ChessboardWidget::on_animate), 16); // ~60 FPS
+                m_anim_start      = std::chrono::steady_clock::now();
+                m_anim_connection = Glib::signal_timeout().connect(sigc::mem_fun(*this, &ChessboardWidget::on_animate), 16); // ~60 FPS
             }
         }
 
@@ -192,8 +192,6 @@ bool ChessboardWidget::play_move(const std::string& uci_move) {
     return false;
     
 }
-
-
 
 void ChessboardWidget::update_board_from_fen() {
     for (int r = 0; r < 8; ++r) {
@@ -383,7 +381,8 @@ void ChessboardWidget::on_mouse_clicked(int /* n_press */, double x, double y) {
 }
 
 bool ChessboardWidget::on_animate() {
-    double elapsed = m_anim_timer->elapsed();
+    auto now = std::chrono::steady_clock::now();
+    double elapsed = std::chrono::duration<double>(now - m_anim_start).count();
     constexpr double duration = 0.35; // 350 ms
 
     m_anim_progress = elapsed / duration;
@@ -392,7 +391,6 @@ bool ChessboardWidget::on_animate() {
         m_anim_progress = 1.0;
         m_animating = false;
         m_anim_connection.disconnect();
-        m_anim_timer = nullptr;
         queue_draw(); // Final clean draw without animation overlay
         return false; // Stop timer
     }
@@ -422,21 +420,33 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
     double sq_w = m_board_surface->get_width()  / 8.0;
     double sq_h = m_board_surface->get_height() / 8.0;
     
-    // 2. Highlight Last Move
+    // 2. Highlight Last Move — the move's own two squares, plus the rook's two
+    // squares when the move was a castle.
     if (!m_uci_move_list.empty()) {
         const std::string& last = m_uci_move_list.back();
         if (last.length() >= 4) {
             auto [fr, fc] = algebraic_to_logical(last.substr(0, 2));
             auto [tr, tc] = algebraic_to_logical(last.substr(2, 2));
-            auto [vfr, vfc] = visual_to_logical(fr, fc);
-            auto [vtr, vtc] = visual_to_logical(tr, tc);
-            
+
+            std::vector<std::pair<int, int>> squares = {{fr, fc}, {tr, tc}};
+            // The destination square of a finished move holds the piece that
+            // moved, so a king sitting there after a two-file move is a castle
+            // (promotion never yields a king).
+            if (tr >= 0 && tr < 8 && tc >= 0 && tc < 8) {
+                if (auto rook = castling_rook_squares(m_board_state[tr][tc], {fr, fc}, {tr, tc})) {
+                    squares.push_back(rook->from);
+                    squares.push_back(rook->to);
+                }
+            }
+
             cr->save();
             cr->set_source_rgba(0.0, 0.8, 0.2, 0.3);
-            cr->rectangle(vfc * sq_w, vfr * sq_h, sq_w, sq_h);
-            cr->fill();
-            cr->rectangle(vtc * sq_w, vtr * sq_h, sq_w, sq_h);
-            cr->fill();
+            for (const auto& [r, c] : squares) {
+                if (r < 0 || r > 7 || c < 0 || c > 7) continue;
+                auto [vr, vc] = visual_to_logical(r, c);
+                cr->rectangle(vc * sq_w, vr * sq_h, sq_w, sq_h);
+                cr->fill();
+            }
             cr->restore();
         }
     }
@@ -477,12 +487,19 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
     }
     
     // 5. Draw Pieces
+    // The destination square of every animated piece is skipped: those pieces are
+    // overlaid at their interpolated position in step 6 instead, which keeps a
+    // piece from appearing on two squares at once.
+    auto is_animated_destination = [this](int vr, int vc) {
+        for (const auto& anim : m_anim_pieces) {
+            if (anim.to_vrow == vr && anim.to_vcol == vc) return true;
+        }
+        return false;
+    };
+
     for (int vr = 0; vr < 8; ++vr) {
         for (int vc = 0; vc < 8; ++vc) {
-            // During animation, skip the destination square — the moving
-            // piece is overlaid separately at the interpolated position.
-            if (m_animating && m_anim_progress < 1.0 &&
-                vr == m_anim_to_vrow && vc == m_anim_to_vcol) {
+            if (m_animating && m_anim_progress < 1.0 && is_animated_destination(vr, vc)) {
                 continue;
             }
 
@@ -504,18 +521,23 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
         }
     }
 
-    // 6. Draw moving piece at interpolated position (during animation)
-    if (m_animating && m_anim_progress < 1.0 && !m_anim_piece.empty()) {
+    // 6. Draw the animated pieces at their interpolated positions, in stored
+    // order so the king of a castle lands on top of the rook it crosses.
+    if (m_animating && m_anim_progress < 1.0) {
         // Smoothstep easing for a natural feel
         double t = m_anim_progress;
         t = t * t * (3.0 - 2.0 * t);
 
-        double interp_vrow = m_anim_from_vrow + (m_anim_to_vrow - m_anim_from_vrow) * t;
-        double interp_vcol = m_anim_from_vcol + (m_anim_to_vcol - m_anim_from_vcol) * t;
+        for (const auto& anim : m_anim_pieces) {
+            if (anim.code.empty()) continue;
 
-        auto it = m_pieces.find(m_anim_piece);
-        if (it != m_pieces.end() && it->second) {
+            auto it = m_pieces.find(anim.code);
+            if (it == m_pieces.end() || !it->second) continue;
+
             auto surface = it->second;
+            double interp_vrow = anim.from_vrow + (anim.to_vrow - anim.from_vrow) * t;
+            double interp_vcol = anim.from_vcol + (anim.to_vcol - anim.from_vcol) * t;
+
             cr->save();
             cr->translate(interp_vcol * sq_w, interp_vrow * sq_h);
             cr->scale(sq_w / surface->get_width(), sq_h / surface->get_height());
@@ -528,51 +550,3 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
     
     cr->restore();
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

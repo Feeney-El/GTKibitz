@@ -10,6 +10,9 @@ license = "MIT"
 # so it can be linked into and called from C/C++ programs.
 crate-type = ["cdylib", "staticlib", "rlib"]
 
+[profile.release]
+panic = "abort"
+
 [dependencies]
 # No external runtime dependencies — we use std::process and std::io so the
 # resulting library has no transitive runtime requirements.

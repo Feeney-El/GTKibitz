@@ -1,0 +1,74 @@
+---
+id: chessboard-widget
+type: module-design
+status: draft
+title: Chessboard widget — position rendering, click-to-move, move animation
+---
+
+## Responsibility
+
+`ChessboardWidget` (`src/home_win/chessboardWidget.{h,cpp}`) is the single place a chess position
+becomes pixels: it renders a board and its pieces from a FEN, takes click-to-move input, shows the
+selection / legal-destination / last-move overlays, and animates each move. Both the Play and the
+Analyze tab embed it, and every move — a human click or an engine reply — reaches the board through
+`play_move(uci_move)`, so behaviour added there applies to both paths at once.
+
+## Boundary
+
+- **Rules are not this module's.** Legality, move generation, FEN handling and the resulting position
+  come from the Rust logic library over C FFI (`chess_logic_rs.h`: `play_move_and_get_fen`,
+  `get_board_array`, `generate_valid_move`). The widget never re-derives whether a move is legal.
+- **Engine lifecycle is not this module's.** Launching the engine, UCI options, search limits and the
+  move it returns belong to `ChessboardTab` (`cb.cpp`), which then calls `play_move()`.
+- The widget emits `signal_move_played` for moves the *user* made; it does not know whose turn it is
+  beyond what the FEN says.
+- **Validation of a loaded FEN is the widget's**, not the caller's: `set_fen()` decides whether a
+  position is loadable, and callers only branch on its result. Callers own the user-facing message
+  and the decision to offer input in the first place.
+
+## Decisions
+
+- **State updates immediately, only rendering interpolates.** `play_move()` writes the post-move FEN
+  into the board state at once; the animation is purely a draw-position effect. Anything reading the
+  position (highlight, next move, engine input) therefore always sees the final state, even mid-slide.
+- **One move, one clock, 350 ms.** A 16 ms GLib timeout drives progress from a `steady_clock` start
+  (elapsed time, not frame count), with smoothstep easing. Because progress is shared, a move that
+  relocates two pieces still takes 350 ms — the tempo never depends on how many pieces moved.
+- **Every piece a move relocates animates.** Castling is the only such move, and its UCI string names
+  just the king, so the rook's squares are derived rather than parsed: `castling.h`'s
+  `castling_rook_squares()` recognises a king travelling exactly two files and returns the rook's
+  h→f (king-side) or a→d (queen-side) squares on the king's rank. This is exact because the logic
+  library uses shakmaty with `CastlingMode::Standard`, so castling is always `e1g1`/`e1c1`/`e8g8`/`e8c8`.
+  The rook animates only when the pre-move square really holds a rook.
+  - *Rejected:* deriving the animated pieces by diffing the pre- and post-move board states. It would
+    generalise to any two-piece move, but promotion breaks it (a pawn is removed and a queen added, so
+    piece codes never pair up) and it would need the UCI path as a fallback anyway — more machinery for
+    `CastlingMode::Chess960`, which this app does not use.
+  - King and rook slide in parallel and their paths cross near the f/d file, which is unavoidable; the
+    king is drawn last so it passes on top.
+- **A piece is never drawn twice mid-animation.** The static pass skips every animated destination
+  square and the overlay pass draws those pieces at their interpolated positions; at progress 1.0 the
+  overlay is dropped and the final state renders cleanly (so a promoted piece appears without flicker).
+- **The last-move highlight covers the whole move.** The moving piece's from/to squares, plus the
+  rook's two squares when the move was a castle. Castling is re-detected here with the same helper,
+  passing the piece now on the destination square: a finished castle leaves the king there, and no
+  other move can (promotion never yields a king), so no extra per-move state is needed.
+- **Animation is cancellable and never outlives its position.** `set_fen()` and a `play_move()` that
+  interrupts an in-flight animation both disconnect the timer and clear the animated-piece list,
+  snapping to the final state; the destructor disconnects as well.
+- **`set_fen()` validates before it mutates, and reports it.** It returns `bool` and, when the FEN
+  cannot be parsed into a legal position (`get_board_array` probe), returns `false` having changed
+  nothing — not the FEN, the board state, the selection or the highlight. A successful load clears the
+  move list too, so the last-move highlight cannot leak into an unrelated position. The validation is
+  not defensive hygiene: the logic library's `generate_valid_move` does
+  `.expect("Failed to parse FEN")`, and the release profile sets `panic = "abort"`, so a bad FEN
+  reaching it kills the process rather than returning an error.
+
+## Known limitations
+
+- The FEN probe is deliberately permissive about what shakmaty accepts: a position whose castling
+  rights name a rook that is not on its square is rejected as unreadable, while missing clock fields
+  are tolerated. Callers cannot tell those cases apart — `set_fen()` reports only success or failure.
+- `castling_rook_squares()` assumes standard (non-960) castling rights and rook placement; switching
+  the logic library to `CastlingMode::Chess960` would need the rook's origin square to come from the
+  position instead of the file constants.

@@ -2,15 +2,14 @@
 
 #include <gtkmm/paned.h>
 #include <gtkmm/box.h>
+#include <gtkmm/frame.h>
 #include <gtkmm/button.h>
 #include <gtkmm/image.h>
 #include <gtkmm/label.h>
 #include <gtkmm/dropdown.h>
 #include <gtkmm/stringlist.h>
-#include <gtkmm/grid.h>
 #include <gtkmm/stack.h>
 #include <gtkmm/spinbutton.h>
-#include <gtkmm/scrolledwindow.h>
 #include <glibmm/dispatcher.h>
 
 #include <thread>
@@ -20,6 +19,8 @@
 
 #include "chessboardWidget.h"
 #include "chess_logic_rs.h"
+#include "moveTable.h"
+#include "playerCard.h"
 
 class ChessboardTab : public Gtk::Paned {
 public:
@@ -30,6 +31,7 @@ private:
     // UI Callbacks
     void on_flip_button_clicked();
     void on_player_move_played(const std::string& uci_move);
+    void record_move(const std::string& uci_move);
     void sync_player_types();
     bool is_white_turn() const;
     
@@ -45,8 +47,8 @@ private:
     
     // Layout Panes & Containers
     Gtk::Paned m_inner_vertical_pane{Gtk::Orientation::VERTICAL};
-    Gtk::Paned functional_region{Gtk::Orientation::VERTICAL};
-    Gtk::Paned setup_region{Gtk::Orientation::HORIZONTAL};
+    Gtk::Box functional_region{Gtk::Orientation::VERTICAL, 8};
+    Gtk::Box setup_region{Gtk::Orientation::HORIZONTAL, 12};
     Gtk::Box m_button_box{Gtk::Orientation::HORIZONTAL, 5};
     
     // Action Buttons
@@ -57,29 +59,17 @@ private:
     Gtk::Button m_hint_button;
     Gtk::Image  m_hint_icon;
     
-    // Black Player Setup
-    Gtk::Grid m_black_setup_grid;
-    Gtk::Label m_black_role;
-    Gtk::DropDown m_drop_down;
-    Glib::RefPtr<Gtk::StringList> m_string_list;
-    Gtk::Stack m_black_stack_engine_or_human;
-    Gtk::Box m_black_engine_box{Gtk::Orientation::HORIZONTAL, 5};
-    Gtk::SpinButton m_black_depth_spin;
-    Gtk::SpinButton m_black_hash_spin;
-    Gtk::Box m_black_human_box{Gtk::Orientation::HORIZONTAL, 5};
-    Gtk::SpinButton m_black_limit_spin;
-    Gtk::SpinButton m_black_time_spin;
+    // Player Setup — two instances of the same card, so both sides are identical.
+    // White sits on the left to match the usual reading order of a scoreboard.
+    PlayerCard m_white_card{"White", true};
+    PlayerCard m_black_card{"Black", false};
     
-    // White Player Setup
-    Gtk::Grid m_white_setup_grid;
-    Gtk::Label m_white_role;
-    Gtk::DropDown m_drop_down_white;
-    Glib::RefPtr<Gtk::StringList> m_string_list_white;
-    
-    // Move History Scrolled Window (Right Pane)
-    Gtk::ScrolledWindow m_scrolled_window;
-    Gtk::Grid m_grid;
+    // Move history: the record of played UCI moves, and the table that renders them.
+    MoveTable m_moves;
     std::vector<std::string> uci_move_list;
+    // The position before the move that is being recorded next — SAN depends on it,
+    // and the board has already advanced by the time a move is announced.
+    std::string m_history_fen;
     
     // Game & Engine State
     bool black_is_engine = false;

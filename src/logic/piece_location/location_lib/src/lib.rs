@@ -1,4 +1,5 @@
 use shakmaty::{Board, CastlingMode, Chess, Color, Position, Role, MoveList, EnPassantMode};
+use shakmaty::san::SanPlus;
 use shakmaty::fen::{Fen, LossyFenError, LossyFenErrorKinds};
 use std::os::raw::c_char;
 use std::ffi::{CStr, CString};
@@ -251,6 +252,86 @@ pub extern "C" fn play_move_and_get_fen(
     let bytes = c_str.as_bytes_with_nul();
     if bytes.len() > buffer_size {
         return -10; // Buffer is too small to hold the FEN string
+    }
+
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buffer as *mut u8, bytes.len());
+    }
+
+    0 // Success
+}
+
+
+
+/// Render one move in Standard Algebraic Notation for the position it was played in.
+///
+/// The caller supplies the FEN *before* the move: SAN depends on the position
+/// (disambiguation, castling, en passant), and shakmaty has no takeback, so the
+/// pre-move position cannot be recovered afterwards.
+///
+/// Returns 0 on success and writes a NUL-terminated SAN string (e.g. "Nbd2",
+/// "O-O", "exd5", "e8=Q", "Qg7#") into `out_buffer`. Non-zero means the FEN or
+/// the move could not be read, or the move is illegal in that position — the
+/// caller should then fall back to the UCI string rather than drop the move.
+#[unsafe(no_mangle)]
+pub extern "C" fn san_from_fen_and_uci(
+    fen_ptr: *const c_char,
+    uci_move_ptr: *const c_char,
+    out_buffer: *mut c_char,
+    buffer_size: usize,
+) -> i32 {
+    if fen_ptr.is_null() || uci_move_ptr.is_null() || out_buffer.is_null() || buffer_size == 0 {
+        return -1;
+    }
+
+    let fen_str = unsafe {
+        match CStr::from_ptr(fen_ptr).to_str() {
+            Ok(s) => s,
+            Err(_) => return -2,
+        }
+    };
+
+    let uci_move_str = unsafe {
+        match CStr::from_ptr(uci_move_ptr).to_str() {
+            Ok(s) => s,
+            Err(_) => return -3,
+        }
+    };
+
+    let fen_in_rust: Fen = match fen_str.parse() {
+        Ok(fen) => fen,
+        Err(_) => return -4,
+    };
+
+    let pos: Chess = match fen_in_rust.into_position(CastlingMode::Standard) {
+        Ok(p) => p,
+        Err(_) => return -5,
+    };
+
+    let uci_move: UciMove = match uci_move_str.parse() {
+        Ok(m) => m,
+        Err(_) => return -6,
+    };
+
+    // Resolving against the position rejects illegal moves, so SanPlus is only
+    // ever asked about a legal move (it documents corruption on illegal input).
+    let m = match uci_move.to_move(&pos) {
+        Ok(resolved) => resolved,
+        Err(_) => return -7,
+    };
+
+    // SanPlus::from_move takes the position by value and plays on its own copy,
+    // so the caller's position is untouched, and it adds the check/mate suffix.
+    let san_str = SanPlus::from_move(pos, m).to_string();
+
+    let c_str = match CString::new(san_str) {
+        Ok(s) => s,
+        Err(_) => return -8,
+    };
+
+    let bytes = c_str.as_bytes_with_nul();
+    if bytes.len() > buffer_size {
+        return -9;
     }
 
     unsafe {

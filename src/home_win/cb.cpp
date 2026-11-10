@@ -42,74 +42,26 @@ ChessboardTab::ChessboardTab()
     m_button_box.set_vexpand(false);
     
     // -------------------------------------------------------------
-    // 2. Black Player Settings (Engine vs Human)
+    // 2. Player Setup — both colours use the same card widget, so the two
+    //    panels cannot drift apart in layout or in the fields they offer.
     // -------------------------------------------------------------
-    m_black_role.set_text("Black Player:");
-    m_string_list = Gtk::StringList::create({"engine", "human"});
-    m_drop_down.set_model(m_string_list);
-    m_drop_down.set_selected(1); // Default to human
-    
-    m_black_setup_grid.attach(m_black_role, 0, 0);
-    m_black_setup_grid.attach(m_drop_down, 0, 1);
-    
-    // Engine settings
-    auto label_depth = Gtk::make_managed<Gtk::Label>("Depth:");
-    m_black_depth_spin.set_range(1, 30);
-    m_black_depth_spin.set_value(15);
-    m_black_depth_spin.set_increments(1, 5);
-    
-    auto label_hash = Gtk::make_managed<Gtk::Label>("Hash (MB):");
-    m_black_hash_spin.set_range(16, 2048);
-    m_black_hash_spin.set_value(128);
-    m_black_hash_spin.set_increments(1, 5);
-    
-    m_black_engine_box.append(*label_depth);
-    m_black_engine_box.append(m_black_depth_spin);
-    m_black_engine_box.append(*label_hash);
-    m_black_engine_box.append(m_black_hash_spin);
-    
-    // Human settings
-    auto label_limit = Gtk::make_managed<Gtk::Label>("Time Limit (sec):");
-    m_black_limit_spin.set_range(1, 3600);
-    m_black_limit_spin.set_value(60);
-    m_black_time_spin.set_increments(1, 5);
-    
-    m_black_human_box.append(*label_limit);
-    m_black_human_box.append(m_black_limit_spin);
-    
-    m_black_stack_engine_or_human.add(m_black_engine_box, "engine");
-    m_black_stack_engine_or_human.add(m_black_human_box, "human");
-    m_black_setup_grid.attach(m_black_stack_engine_or_human, 0, 2, 2, 1);
-    
-    m_drop_down.property_selected().signal_changed().connect(
-        sigc::mem_fun(*this, &ChessboardTab::sync_player_types)
-    );
-    
+    m_white_card.signal_type_changed().connect(
+        sigc::mem_fun(*this, &ChessboardTab::sync_player_types));
+    m_black_card.signal_type_changed().connect(
+        sigc::mem_fun(*this, &ChessboardTab::sync_player_types));
+
     // -------------------------------------------------------------
-    // 3. White Player Settings
+    // 3. Assemble Functional and Setup Region
     // -------------------------------------------------------------
-    m_white_role.set_text("White Player:");
-    m_string_list_white = Gtk::StringList::create({"engine", "human"});
-    m_drop_down_white.set_model(m_string_list_white);
-    m_drop_down_white.set_selected(1); // Default to human
-    
-    m_white_setup_grid.attach(m_white_role, 0, 0);
-    m_white_setup_grid.attach(m_drop_down_white, 1, 0);
-    
-    m_drop_down_white.property_selected().signal_changed().connect(
-        sigc::mem_fun(*this, &ChessboardTab::sync_player_types)
-    );
-    
-    // -------------------------------------------------------------
-    // 4. Assemble Functional and Setup Region
-    // -------------------------------------------------------------
-    setup_region.set_start_child(m_black_setup_grid);
-    setup_region.set_end_child(m_white_setup_grid);
-    
-    functional_region.set_start_child(m_button_box);
-    functional_region.set_end_child(setup_region);
+    m_white_card.set_hexpand(true);
+    m_black_card.set_hexpand(true);
+    setup_region.append(m_white_card);
+    setup_region.append(m_black_card);
+    setup_region.set_homogeneous(true);
+
+    functional_region.append(m_button_box);
+    functional_region.append(setup_region);
     functional_region.set_vexpand(false);
-    functional_region.set_size_request(-1, 100);
     
     // Assemble Left Column: Chessboard on top, controls below
     m_inner_vertical_pane.set_start_child(m_board);
@@ -118,37 +70,20 @@ ChessboardTab::ChessboardTab()
     m_inner_vertical_pane.set_shrink_start_child(false);
     
     // -------------------------------------------------------------
-    // 5. Right Column: Move History Grid
+    // 5. Right Column: the scorebook
     // -------------------------------------------------------------
-    m_grid.set_row_spacing(8);
-    m_grid.set_column_spacing(12);
-    
-    for (int i = 1; i <= 50; ++i) {
-        auto number_label = Gtk::make_managed<Gtk::Label>(std::to_string(i) + ".");
-        auto white_label  = Gtk::make_managed<Gtk::Label>("");
-        auto black_label  = Gtk::make_managed<Gtk::Label>("");
-        
-        number_label->set_halign(Gtk::Align::START);
-        white_label->set_halign(Gtk::Align::START);
-        black_label->set_halign(Gtk::Align::START);
-        
-        m_grid.attach(*number_label, 0, i - 1);
-        m_grid.attach(*white_label,  1, i - 1);
-        m_grid.attach(*black_label,  2, i - 1);
-    }
-    
-    m_scrolled_window.set_child(m_grid);
-    m_scrolled_window.set_vexpand(true);
-    m_scrolled_window.set_hexpand(false);
-    m_scrolled_window.set_size_request(140, 100);
-    m_scrolled_window.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
-    
+    m_moves.set_vexpand(true);
+    m_moves.set_size_request(190, 100);
+
+    // The first move's SAN is rendered against the starting position.
+    m_history_fen = m_board.get_fen();
+
     // Set children for the main ChessboardTab Paned
     set_start_child(m_inner_vertical_pane);
     set_resize_start_child(true);
     set_shrink_start_child(false);
     
-    set_end_child(m_scrolled_window);
+    set_end_child(m_moves);
     set_resize_end_child(false);
     set_shrink_end_child(false);
     
@@ -173,13 +108,28 @@ void ChessboardTab::on_flip_button_clicked() {
 }
 
 void ChessboardTab::on_player_move_played(const std::string& uci_move) {
-    uci_move_list.push_back(uci_move);
+    record_move(uci_move);
     
     // Check if the engine should play next
     bool white_to_move = is_white_turn();
     if ((white_to_move && white_is_engine) || (!white_to_move && black_is_engine)) {
         trigger_engine_move();
     }
+}
+
+// The single path every move takes, whoever played it: record the UCI move, put its
+// SAN in the table, and carry the position forward for the next one.
+void ChessboardTab::record_move(const std::string& uci_move) {
+    uci_move_list.push_back(uci_move);
+
+    char san[64] = {0};
+    const int32_t rc = san_from_fen_and_uci(m_history_fen.c_str(), uci_move.c_str(),
+                                            san, sizeof(san));
+    // A move that cannot be rendered still gets a row, as UCI: a silently missing
+    // row would corrupt the scorebook.
+    m_moves.append_move(rc == 0 ? std::string(san) : uci_move);
+
+    m_history_fen = m_board.get_fen();
 }
 
 bool ChessboardTab::is_white_turn() const {
@@ -192,17 +142,8 @@ bool ChessboardTab::is_white_turn() const {
 }
 
 void ChessboardTab::sync_player_types() {
-    guint black_idx = m_drop_down.get_selected();
-    black_is_engine = (black_idx == 0);
-    
-    guint white_idx = m_drop_down_white.get_selected();
-    white_is_engine = (white_idx == 0);
-    
-    if (black_is_engine) {
-        m_black_stack_engine_or_human.set_visible_child("engine");
-    } else {
-        m_black_stack_engine_or_human.set_visible_child("human");
-    }
+    white_is_engine = m_white_card.is_engine();
+    black_is_engine = m_black_card.is_engine();
     
     bool white_to_move = is_white_turn();
     if ((white_to_move && white_is_engine) || (!white_to_move && black_is_engine)) {
@@ -219,7 +160,9 @@ void ChessboardTab::start_engine() {
     #ifdef _WIN32
     const char* path = "C:/Users/wangt/Documents/engine/Raphael-4.2.0-Windows-avx2.exe";
     #elif defined(__APPLE__)
-    const char* path = "/Users/tao/Documents/Patricia-5/engine/patricia";
+    // Maia 1100 is not a standalone binary: it is Lc0 running the Maia 1100
+    // weights (maia-1100.pb.gz, next to the lc0 binary in the same folder).
+    const char* path = "/Users/tao/Documents/lc0/build/release/lc0";
     #else
     const char* path = "/home/wt/Documents/patricia-v3/patricia_v3";
     #endif
@@ -227,10 +170,18 @@ void ChessboardTab::start_engine() {
     m_engine = chess_engine_launch(path);
     if (m_engine) {
         chess_engine_send(m_engine, "uci");
+        #if defined(__APPLE__)
+        // Lc0 has no UCI_LimitStrength/UCI_Elo (it errors "Unknown option" on
+        // them): Maia 1100's strength is baked into the weights file itself.
+        chess_engine_send(m_engine, "setoption name WeightsFile value /Users/tao/Documents/lc0/build/release/maia-1100.pb.gz");
+        #else
         chess_engine_send(m_engine, "setoption name UCI_LimitStrength value true");
         chess_engine_send(m_engine, "setoption name UCI_Elo value 601");
+        #endif
         chess_engine_send(m_engine, "ucinewgame");
         chess_engine_send(m_engine, "isready");
+    } else {
+        std::cerr << "Failed to launch chess engine at: " << path << std::endl;
     }
 }
 
@@ -240,8 +191,19 @@ void ChessboardTab::run_engine_calculation() {
     std::string pos_cmd = "position fen " + m_board.get_fen();
     chess_engine_send(m_engine, pos_cmd.c_str());
     
-    int depth = m_black_depth_spin.get_value_as_int();
+    #if defined(__APPLE__)
+    // Maia predicts human moves from its policy network: searching deeper
+    // makes Lc0 stronger than 1100 (and slow: "go depth 15" takes 25s+).
+    // A single node returns the raw policy move, i.e. the 1100-level move.
+    // The Depth spin box therefore has no effect on macOS for now.
+    std::string go_cmd = "go nodes 1";
+    #else
+    // Deferred wiring: the engine still reads the black card's search depth,
+    // exactly as it read the old black spin box. Per-side engine options are the
+    // follow-up described in src/home_win/PLAY_TAB_SPEC.md.
+    int depth = m_black_card.depth();
     std::string go_cmd = "go depth " + std::to_string(depth);
+    #endif
     chess_engine_send(m_engine, go_cmd.c_str());
     
     char* raw_move = chess_engine_read_until(m_engine, "bestmove");
@@ -268,7 +230,7 @@ void ChessboardTab::on_engine_calculation_finished() {
     if (!move_to_play.empty()) {
         // Execute the engine move on the board widget
         if (m_board.play_move(move_to_play)) {
-            uci_move_list.push_back(move_to_play);
+            record_move(move_to_play);
             
             // If it is STILL the engine's turn (e.g. Engine vs Engine), trigger again
             bool white_to_move = is_white_turn();
