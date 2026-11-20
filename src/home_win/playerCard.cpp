@@ -307,6 +307,10 @@ void PlayerCard::update_summary() {
     }
 }
 
+void PlayerCard::set_locked(bool locked) {
+    m_body.set_sensitive(!locked);
+}
+
 bool PlayerCard::is_engine() const {
     return m_type.get_selected() == 1;
 }

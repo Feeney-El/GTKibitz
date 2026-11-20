@@ -1,14 +1,19 @@
-use std::io::{BufReader, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Mutex;
+use std::thread;
 
 
 use std::ffi::{CStr,CString};
 use std::os::raw::{c_char, c_int};
 
+// Output is read on a background thread and queued, and stdin sits behind its own lock, so one
+// thread can wait for engine output while another sends "stop".
 pub struct ChessEngine {
-    process: Child,
-    pub stdin: ChildStdin,
-    pub stdout_reader: BufReader<ChildStdout>,
+    process: Mutex<Child>,
+    stdin: Mutex<ChildStdin>,
+    lines: Mutex<Receiver<String>>,
 }
 
 
@@ -33,33 +38,47 @@ impl ChessEngine {
             .take()
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "Failed to open stdout"))?;
 
-        let stdout_reader = BufReader::new(stdout);
+        let (sender, lines) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                match line {
+                    Ok(line) => {
+                        if sender.send(line).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
 
 
 
         Ok(Self {
-            process: child,
-            stdin,
-            stdout_reader,
+            process: Mutex::new(child),
+            stdin: Mutex::new(stdin),
+            lines: Mutex::new(lines),
         })
     }
 
 
 
-    pub fn send(&mut self, content: &str) -> std::io::Result<()> {
-        writeln!(self.stdin, "{}", content)?;
-        self.stdin.flush()?;
+    pub fn send(&self, content: &str) -> std::io::Result<()> {
+        let mut stdin = self.stdin.lock().unwrap();
+        writeln!(stdin, "{}", content)?;
+        stdin.flush()?;
         Ok(())
     }
 
-    pub fn close(&mut self) -> std::io::Result<()> {
+    pub fn close(&self) -> std::io::Result<()> {
         // 1. The Polite Request: Tell the engine to quit via UCI protocol
-        let _ = writeln!(self.stdin, "quit");
-        let _ = self.stdin.flush();
+        let _ = self.send("quit");
+
+        let mut process = self.process.lock().unwrap();
 
         // 2. The Reap: Wait for the engine process to exit naturally
         // This blocks until the child process finishes and cleans up OS resources.
-        match self.process.wait() {
+        match process.wait() {
             Ok(status) => {
                 println!("Engine exited cleanly with status: {}", status);
                 Ok(())
@@ -67,34 +86,52 @@ impl ChessEngine {
             Err(_) => {
                 // 3. The Forceful End: If waiting fails, forcefully kill the process
                 println!("Engine did not exit cleanly. Forcing shutdown...");
-                self.process.kill()?;
+                process.kill()?;
                 
                 // Always call wait() after kill() to clean up the zombie process
-                self.process.wait().map(|_| ())
+                process.wait().map(|_| ())
             }
         }
     }
-    pub fn read_until(&mut self, prefix: &str) -> std::io::Result<String> {
-        use std::io::BufRead; // Ensure BufRead is in scope for .read_line()
-        let mut line = String::new();
 
+    pub fn read_line(&self) -> std::io::Result<String> {
+        let lines = self.lines.lock().unwrap();
+        lines.recv().map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "Engine closed unexpectedly",
+            )
+        })
+    }
+
+    pub fn read_until(&self, prefix: &str) -> std::io::Result<String> {
         loop {
-            line.clear();
-            let bytes_read = self.stdout_reader.read_line(&mut line)?;
-            
-            if bytes_read == 0 {
-                // 0 bytes read means the engine closed the pipe unexpectedly
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::UnexpectedEof,
-                    "Engine closed unexpectedly",
-                ));
-            }
-
+            let line = self.read_line()?;
             let trimmed = line.trim();
-            
+
             // If the line starts with what we want (e.g., "bestmove"), return it!
             if trimmed.starts_with(prefix) {
                 return Ok(trimmed.to_string());
+            }
+        }
+    }
+
+}
+
+
+impl ChessEngine {
+
+    pub fn read_all_until(&self, prefix: &str) -> std::io::Result<String> {
+        let mut all = String::new();
+
+        loop {
+            let line = self.read_line()?;
+            let done = line.trim().starts_with(prefix);
+            all.push_str(&line);
+            all.push('\n');
+
+            if done {
+                return Ok(all);
             }
         }
     }
@@ -144,7 +181,7 @@ pub extern "C" fn chess_engine_send(engine: *mut ChessEngine, content: *const c_
     println!("Sending to engine: {} (println by rust lib file)", content_str);
 
     let engine = unsafe {
-        &mut *engine
+        &*engine
     };
     match engine.send(content_str) {
         Ok(_) => return  0,
@@ -155,6 +192,55 @@ pub extern "C" fn chess_engine_send(engine: *mut ChessEngine, content: *const c_
 }
 
 
+
+
+#[no_mangle]
+pub extern "C" fn chess_engine_read_all_until(engine: *mut ChessEngine, prefix: *const c_char) -> *mut c_char {
+    if engine.is_null() || prefix.is_null() {
+        return std::ptr::null_mut();
+    }
+
+    let c_str = unsafe {
+        CStr::from_ptr(prefix)
+    };
+
+    let prefix_str = match c_str.to_str() {
+        Ok(s) => s,
+        Err(_) => return std::ptr::null_mut(),
+    };
+
+    let engine = unsafe {
+        &*engine
+    };
+    match engine.read_all_until(prefix_str) {
+        Ok(result) => match CString::new(result) {
+            Ok(s_c) => s_c.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+        Err(_) => std::ptr::null_mut(),
+    }
+
+}
+
+
+#[no_mangle]
+pub extern "C" fn chess_engine_read_line(engine: *mut ChessEngine) -> *mut c_char {
+    if engine.is_null() {
+        return std::ptr::null_mut();
+    }
+
+    let engine = unsafe {
+        &*engine
+    };
+    match engine.read_line() {
+        Ok(result) => match CString::new(result) {
+            Ok(s_c) => s_c.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+        Err(_) => std::ptr::null_mut(),
+    }
+
+}
 
 
 #[no_mangle]
@@ -173,7 +259,7 @@ pub extern "C" fn chess_engine_read_until(engine: *mut ChessEngine, prefix: *con
     };
 
     let engine = unsafe {
-        &mut *engine
+        &*engine
     };
     match engine.read_until(prefix_str) {
         Ok(result) => match CString::new(result) {
@@ -193,7 +279,7 @@ pub extern "C" fn chess_engine_terminate(engine: *mut ChessEngine) -> c_int {
     }
 
     let engine = unsafe {
-        &mut *engine
+        &*engine
     };
     match engine.close() {
         Ok(_) => 0,
@@ -241,7 +327,7 @@ mod tests {
             "/home/wt/Documents/igel/igel"
         };
 
-        let mut engine = ChessEngine::create(engine_path)
+        let engine = ChessEngine::create(engine_path)
             .expect("Failed to start engine");
 
         // 1. Initialize the engine
@@ -280,11 +366,3 @@ mod tests {
         assert!(result.is_err(), "Engine creation should have failed, but it succeeded!");
     }
 }
-
-
-
-
-
-
-
-

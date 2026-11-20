@@ -22,14 +22,17 @@
 //   Human  — name, time-control presets and their clock spinners
 //   Engine — strength (Elo), search depth, threads and hash
 //
-// Values are held here only: the engine and the clock are not wired to them yet
-// (see src/home_win/PLAY_TAB_SPEC.md).
+// The Human page's time control is read by ChessboardTab, which runs the clocks. The
+// Engine page's values are held here only (see src/home_win/PLAY_TAB_SPEC.md).
 class PlayerCard : public Gtk::Frame {
 public:
     PlayerCard(const Glib::ustring& title, bool plays_white);
     ~PlayerCard() override = default;
 
     bool is_engine() const;
+
+    // Disables the card's setup (name, type, time control) once a game's clocks have started.
+    void set_locked(bool locked);
 
     std::string player_name() const;
 

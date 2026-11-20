@@ -2,7 +2,7 @@
 id: analyze-tab
 type: module-design
 status: draft
-title: Analyze tab — position workspace with FEN and PGN input
+title: Analyze tab — position workspace with FEN, PGN input and evaluation
 references: [chessboard-widget]
 ---
 
@@ -10,29 +10,60 @@ references: [chessboard-widget]
 
 The Analyze tab (`src/analyze/anal.{h,cpp}`) is the workspace for examining a position rather than
 playing a game. It shows a board you can move pieces on, beside a pane where a position can be loaded
-by pasting a **FEN**, or a game pasted as **PGN** into a text area. Everything beyond that — reading
-that PGN, evaluation, variations — is not built yet.
+by pasting a **FEN**, or a game pasted as **PGN** into a text area. It also shows the board's
+evaluation: a bar beside the board and a centipawn curve in the right pane. Reading that PGN and
+variations are not built yet.
 
 ## Boundary
 
 - **The board is not this module's.** Rendering, click-to-move, move animation, the last-move
-  highlight and FEN validation belong to `chessboard-widget`; this tab owns layout, input and the
-  messages the user sees.
-- **Nothing listens to the board.** `signal_move_played` stays unconnected: a click-move has no
-  consumer beyond the widget's own highlight and animation. There is no engine in this tab — engine
-  lifecycle belongs to the Play tab (`src/home_win/cb.cpp`) — and no move list or evaluation display.
+  highlight, the evaluation bar and FEN validation belong to `chessboard-widget`; this tab owns layout,
+  input, the evaluation engine and the messages the user sees.
+- **The tab owns its own evaluation engine.** It launches one engine process for evaluation only,
+  separate from the Play tab's engine (`src/home_win/cb.cpp`), so engine moves and evaluation never
+  queue behind one another.
+- **The tab listens to the board for played moves only.** `signal_move_played` advances the plot's
+  ply and requests a new evaluation. Nothing else reads the board.
 - **The PGN box is inert by decision.** It holds pasted text and nothing reads it; its Load button is
   created insensitive. No PGN parsing exists anywhere in the app: neither the logic library nor the
   UI parses PGN, and no dependency was added for it.
+
+## Evaluation
+
+- **Engine.** On macOS, `~/Documents/Patricia-5/engine/patricia` at full strength (`UCI_LimitStrength`
+  left at its default). Other platforms reuse the Play tab's paths. A missing binary is reported on
+  the status line, and the board and plot keep working without it.
+- **Search.** `go infinite`: analysis runs until the position changes, like the analysis boards on
+  lichess and chess.com. The engine searches deeper and deeper, and each `info` line with a depth and a
+  score refines the bar, the status line and the plot's current point. Stopping and starting are the
+  only events that end a search, and they are driven by the board.
+- **Sign.** UCI reports the score from the side to move. The tab converts it to White's point of view
+  before it reaches the bar and plot, so the bar and plot never need to know whose turn it is.
+- **Mate.** A forced mate is reported to the bar as a mate, which fills it completely for the winner;
+  the score is also capped at ±1000 cp for the plot's y range. A checkmated side to move (`mate 0`) is
+  a win for the other side. The status line names the winner and the mate length.
+- **Bar scale.** The bar uses the logistic curve lichess uses for winning chances, so a normal score
+  never fills it: -1 pawn shows about 40% white, -6 pawns about 9%, and only a forced mate fills it.
+- **Threading.** One worker thread reads the engine's output line by line. The GUI thread sends `stop`
+  when the position changes, and the worker starts the new position once the old search reports its
+  `bestmove`. Each scored line is posted through a `Glib::Dispatcher`, and a result is dropped if the
+  board's FEN or the ply has moved on since it was requested. A checkmated position reports no score.
+  The destructor sends `stop`, joins the worker, and then quits the engine.
+- **Bar motion.** `ChessboardWidget` eases the bar toward each new score (about 160 ms), so refinements
+  glide instead of jumping.
+- **Plot x axis.** Plies since the position was loaded: the loaded position is 0, and each board move
+  adds 1. Loading a new FEN clears the plot. `EvalPlotWidget` (`src/home_win/eval_plot_widget.{h,cpp}`)
+  draws the curve on a plain white background. The area between the curve and the zero line is filled
+  white where White is ahead and black where Black is, switching at each zero crossing. The zero line is
+  the only reference line; there are no grid lines.
 
 ## Decisions
 
 - **Layout mirrors the Play tab**: horizontal `Gtk::Paned`, wide handle, margin 10, board as start
   child (resize yes, shrink no) and the input pane as end child (resize no, shrink no). The pane's
   minimum width is 320 — a standard start FEN is 56 characters, so it has to be readable — and the
-  splitter starts at 460 so the board keeps the larger share. A deliberately empty, expanding box
-  occupies the pane's remaining height: that space is reserved for the analysis panel, which is why
-  the inputs are packed at the top instead of being stretched.
+  splitter starts at 460 so the board keeps the larger share. The plot takes the pane's remaining
+  height, below the inputs.
 - **FEN applies on button *or* Enter, with an inline status line** (green success / red failure) rather
   than a modal dialog or live application while typing. Inline keeps the user in the field, and there
   is an obvious moment to report an error; live application has no such moment and silently ignores
@@ -48,14 +79,20 @@ that PGN, evaluation, variations — is not built yet.
   text area: the button marks where the action will land without inviting a click that does nothing.
   The alternative of a loadable game — final position, or navigation through the moves — was
   considered and deferred with the PGN design itself.
-- **No Rust, no FFI, no new dependency.** With parsing deferred there is nothing to add to the logic
-  library; the FEN path reuses the widget's validation instead of probing the library a second time.
+- **The engine bridge reads on a background thread.** The info lines that carry the score must arrive
+  while the GUI thread sends `stop`. Output is queued by a reader thread, and stdin and the process sit
+  behind their own locks, so every bridge call takes `&self`. `chess_engine_read_line` returns one line;
+  `chess_engine_read_all_until` remains for the Play tab's `bestmove` reads.
 
 ## Known limitations
 
 - **PGN does nothing yet**: pasted text is stored and displayed only.
 - A position can only be reached by pasting a FEN or by playing moves from the start — there is no
-  import from the Play tab's game, no move history and no undo, so a misclick or a bad paste can only
-  be corrected by loading another FEN.
-- The pane reserved for the evaluation panel has a minimum width but no content, so the tab looks
-  unfinished on the right by design.
+  import from the Play tab's game, no move list and no undo, so a misclick or a bad paste can only be
+  corrected by loading another FEN.
+- An analysis runs until the position changes, so the engine uses one CPU core for as long as the
+  Analyze tab shows a position. There is no depth cap and no pause control.
+- Depth gains slow down quickly, so the bar settles in the first few seconds and moves only a little
+  after that. A new position waits for the engine to acknowledge `stop`, which is near-instant under
+  `go infinite`.
+- The Windows and Linux evaluator paths are the Play tab's engines and are not verified for this tab.

@@ -21,6 +21,7 @@
 #include "chess_logic_rs.h"
 #include "moveTable.h"
 #include "playerCard.h"
+#include "game_clock.h"
 
 class ChessboardTab : public Gtk::Paned {
 public:
@@ -34,6 +35,14 @@ private:
     void record_move(const std::string& uci_move);
     void sync_player_types();
     bool is_white_turn() const;
+
+    // Player clocks
+    ClockSetting clock_setting_for(Side side) const;
+    void sync_clock_settings();
+    bool tick_clocks();
+    void update_clock_labels();
+    void update_clock_layout();
+    void end_game_if_over();
     
     // Engine Callbacks & Worker
     void start_engine();
@@ -50,6 +59,16 @@ private:
     Gtk::Box functional_region{Gtk::Orientation::VERTICAL, 8};
     Gtk::Box setup_region{Gtk::Orientation::HORIZONTAL, 12};
     Gtk::Box m_button_box{Gtk::Orientation::HORIZONTAL, 5};
+
+    // Clocks: a strip above and below the board, and a status line for a time-out.
+    GameClock m_clock;
+    bool m_clock_enabled = false;
+    bool m_game_over_shown = false;
+    Gtk::Box m_board_column{Gtk::Orientation::VERTICAL, 4};
+    Gtk::Label m_black_clock;
+    Gtk::Label m_white_clock;
+    Gtk::Label m_game_status;
+    sigc::connection m_clock_timer;
     
     // Action Buttons
     Gtk::Button m_flip_button;

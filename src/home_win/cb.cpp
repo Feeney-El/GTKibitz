@@ -1,7 +1,34 @@
 #include "cb.h"
 #include <iostream>
 #include <sstream>
+#include <chrono>
+#include <gtk/gtk.h>
+#include <gtkmm.h>
 #include "chess_logic_rs.h"
+
+namespace {
+constexpr unsigned int kClockTickMs = 100;
+constexpr int64_t kLowTimeMs = 10000;
+
+int64_t now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+Side side_to_move_in(const std::string& fen) {
+    const size_t space = fen.find(' ');
+    return (space != std::string::npos && space + 1 < fen.size() && fen[space + 1] == 'b')
+               ? Side::Black : Side::White;
+}
+
+void paint_clock(Gtk::Label& label, const std::string& name, int64_t ms, bool active, bool low) {
+    label.set_text(name + "  " + format_clock_time(ms));
+    label.remove_css_class("play-clock-active");
+    label.remove_css_class("play-clock-low");
+    if (active) label.add_css_class("play-clock-active");
+    if (low) label.add_css_class("play-clock-low");
+}
+} // namespace
 
 ChessboardTab::ChessboardTab() 
 : Gtk::Paned(Gtk::Orientation::HORIZONTAL) // Main split: Board on Left, History on Right
@@ -59,12 +86,19 @@ ChessboardTab::ChessboardTab()
     setup_region.append(m_black_card);
     setup_region.set_homogeneous(true);
 
+    functional_region.append(m_game_status);
+    m_game_status.set_visible(false);
     functional_region.append(m_button_box);
     functional_region.append(setup_region);
     functional_region.set_vexpand(false);
     
     // Assemble Left Column: Chessboard on top, controls below
-    m_inner_vertical_pane.set_start_child(m_board);
+    m_board_column.append(m_black_clock);
+    m_board_column.append(m_board);
+    m_board_column.append(m_white_clock);
+    m_black_clock.set_halign(Gtk::Align::CENTER);
+    m_white_clock.set_halign(Gtk::Align::CENTER);
+    m_inner_vertical_pane.set_start_child(m_board_column);
     m_inner_vertical_pane.set_end_child(functional_region);
     m_inner_vertical_pane.set_resize_start_child(true);
     m_inner_vertical_pane.set_shrink_start_child(false);
@@ -99,12 +133,32 @@ ChessboardTab::ChessboardTab()
         sigc::mem_fun(*this, &ChessboardTab::on_engine_calculation_finished)
     );
     
+    if (auto display = Gdk::Display::get_default()) {
+        auto css = Gtk::CssProvider::create();
+        css->load_from_data(
+            ".play-clock { font-size: 18px; font-weight: 600; padding: 4px 12px; border-radius: 6px; background: #e6e6e6; color: #333333; }"
+            ".play-clock-active { background: #1a7f37; color: #ffffff; }"
+            ".play-clock-low { background: #c01c28; color: #ffffff; }"
+        );
+        Gtk::StyleContext::add_provider_for_display(
+            display, css, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+    m_black_clock.add_css_class("play-clock");
+    m_white_clock.add_css_class("play-clock");
+    m_game_status.add_css_class("play-clock-low");
+    m_game_status.set_margin(4);
+
+    sync_clock_settings();
+    m_clock_timer = Glib::signal_timeout().connect(
+        sigc::mem_fun(*this, &ChessboardTab::tick_clocks), kClockTickMs);
+
     start_engine();
     sync_player_types();
 }
 
 void ChessboardTab::on_flip_button_clicked() {
     m_board.flip_board();
+    update_clock_layout();
 }
 
 void ChessboardTab::on_player_move_played(const std::string& uci_move) {
@@ -120,7 +174,16 @@ void ChessboardTab::on_player_move_played(const std::string& uci_move) {
 // The single path every move takes, whoever played it: record the UCI move, put its
 // SAN in the table, and carry the position forward for the next one.
 void ChessboardTab::record_move(const std::string& uci_move) {
+    const Side mover = side_to_move_in(m_history_fen);
+    if (uci_move_list.empty()) sync_clock_settings();
     uci_move_list.push_back(uci_move);
+
+    m_clock.on_move(mover, now_ms());
+    if (m_clock.started()) {
+        m_white_card.set_locked(true);
+        m_black_card.set_locked(true);
+    }
+    end_game_if_over();
 
     char san[64] = {0};
     const int32_t rc = san_from_fen_and_uci(m_history_fen.c_str(), uci_move.c_str(),
@@ -139,6 +202,73 @@ bool ChessboardTab::is_white_turn() const {
         return fen[first_space + 1] == 'w';
     }
     return true;
+}
+
+// A side's clock comes from its own card when it is human, and from the other card when it is
+// the engine (an engine card has no time control of its own). Engine against engine has none.
+ClockSetting ChessboardTab::clock_setting_for(Side side) const {
+    const PlayerCard& own = side == Side::White ? m_white_card : m_black_card;
+    const PlayerCard& other = side == Side::White ? m_black_card : m_white_card;
+    const PlayerCard& source = own.is_engine() ? other : own;
+    if (source.is_engine()) return {};
+    return ClockSetting{true, source.initial_minutes() * 60000LL, source.increment_seconds() * 1000LL};
+}
+
+// Before the first move the cards may still change, so the clocks follow them. Once a move is
+// made the settings are fixed, and the cards are locked when the clocks start.
+void ChessboardTab::sync_clock_settings() {
+    const ClockSetting white = clock_setting_for(Side::White);
+    const ClockSetting black = clock_setting_for(Side::Black);
+    m_clock_enabled = white.enabled && black.enabled;
+    m_clock.reset(m_clock_enabled, white, black);
+    m_white_clock.set_visible(m_clock_enabled);
+    m_black_clock.set_visible(m_clock_enabled);
+}
+
+bool ChessboardTab::tick_clocks() {
+    if (uci_move_list.empty()) sync_clock_settings();
+    m_clock.tick(now_ms());
+    end_game_if_over();
+    update_clock_labels();
+    return true;
+}
+
+void ChessboardTab::update_clock_labels() {
+    if (!m_clock_enabled) return;
+    const int64_t now = now_ms();
+    const bool live = m_clock.started() && !m_clock.over();
+    const bool white_running = live && m_clock.running() == Side::White;
+    const bool black_running = live && m_clock.running() == Side::Black;
+    const int64_t white_ms = m_clock.remaining_ms(Side::White, now);
+    const int64_t black_ms = m_clock.remaining_ms(Side::Black, now);
+    const bool started = m_clock.started();
+    paint_clock(m_white_clock, "White", white_ms, white_running, started && white_ms < kLowTimeMs);
+    paint_clock(m_black_clock, "Black", black_ms, black_running, started && black_ms < kLowTimeMs);
+}
+
+// The strip above the board is always the opponent's: the board is flipped, the strips swap.
+void ChessboardTab::update_clock_layout() {
+    m_board_column.remove(m_black_clock);
+    m_board_column.remove(m_board);
+    m_board_column.remove(m_white_clock);
+    if (m_board.is_flipped()) {
+        m_board_column.append(m_white_clock);
+        m_board_column.append(m_board);
+        m_board_column.append(m_black_clock);
+    } else {
+        m_board_column.append(m_black_clock);
+        m_board_column.append(m_board);
+        m_board_column.append(m_white_clock);
+    }
+}
+
+void ChessboardTab::end_game_if_over() {
+    if (!m_clock.over() || m_game_over_shown) return;
+    m_game_over_shown = true;
+    m_board.set_input_enabled(false);
+    m_game_status.set_text(std::string(m_clock.loser() == Side::White ? "White" : "Black") +
+                           " loses on time");
+    m_game_status.set_visible(true);
 }
 
 void ChessboardTab::sync_player_types() {
@@ -227,7 +357,8 @@ void ChessboardTab::on_engine_calculation_finished() {
         move_to_play = m_engine_best_move;
     }
     
-    if (!move_to_play.empty()) {
+    // The engine's move is discarded if its side ran out of time while it was thinking.
+    if (!move_to_play.empty() && !m_clock.over()) {
         // Execute the engine move on the board widget
         if (m_board.play_move(move_to_play)) {
             record_move(move_to_play);
@@ -242,6 +373,7 @@ void ChessboardTab::on_engine_calculation_finished() {
 }
 
 void ChessboardTab::trigger_engine_move() {
+    if (m_clock.over()) return;
     if (m_engine_thread.joinable()) {
         m_engine_thread.join();
     }
@@ -260,6 +392,7 @@ std::string ChessboardTab::extract_move_from_bestmove(const char* bestmove_line)
 }
 
 ChessboardTab::~ChessboardTab() {
+    m_clock_timer.disconnect();
     if (m_engine_thread.joinable()) {
         m_engine_thread.join();
     }

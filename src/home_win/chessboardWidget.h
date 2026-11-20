@@ -30,6 +30,17 @@ public:
     void flip_board();
     bool is_flipped() const { return m_is_flipped; }
     void clear_selection();
+    // Off: clicks are ignored (used when a game is over). Engine moves still play.
+    void set_input_enabled(bool enabled);
+
+    // Evaluation bar to the right of the board; only the Analyze tab turns it on.
+    void set_evaluation_bar_visible(bool visible);
+    // Score from White's point of view, in centipawns (+ = White better). `mate` means the
+    // side ahead has a forced mate: the bar is then filled completely for that side.
+    void set_evaluation(int white_centipawns, bool mate = false);
+    void clear_evaluation();
+    bool has_evaluation() const { return m_has_evaluation; }
+    int evaluation() const { return m_evaluation; }
 
     // Signal emitted when the user makes a valid move with the mouse
     sigc::signal<void(const std::string& /* uci_move */)> signal_move_played() {
@@ -44,8 +55,10 @@ protected:
 private:
     void load_pieces();
     void update_board_from_fen();
+    void board_layout(int width, int height, double& offset_x, double& offset_y, double& scaled) const;
     std::string show_prom_alert();
     bool on_animate();
+    bool on_eval_animate();
 
     // Coordinate helpers
     std::string logical_to_algebraic(int row, int col) const;
@@ -57,10 +70,20 @@ private:
     std::string m_fen;
     std::string m_board_state[8][8];
     bool m_is_flipped = false;
+    bool m_input_enabled = true;
     int m_select_row = -1;
     int m_select_col = -1;
     std::vector<std::string> m_valid_destinations;
     std::vector<std::string> m_uci_move_list;
+
+    bool m_eval_bar_visible = false;
+    bool m_has_evaluation = false;
+    bool m_eval_mate = false;
+    int m_evaluation = 0;
+    // The bar glides toward m_evaluation rather than jumping to it.
+    double m_shown_evaluation = 0.0;
+    bool m_eval_animating = false;
+    sigc::connection m_eval_anim_connection;
 
     // Cairo Assets
     Cairo::RefPtr<Cairo::ImageSurface> m_board_surface;

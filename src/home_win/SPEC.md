@@ -64,6 +64,27 @@ Analyze tab embed it, and every move — a human click or an engine reply — re
   `.expect("Failed to parse FEN")`, and the release profile sets `panic = "abort"`, so a bad FEN
   reaching it kills the process rather than returning an error.
 
+## Evaluation bar
+
+The widget can draw a vertical evaluation bar to the right of the board, off by default. The Analyze
+tab turns it on with `set_evaluation_bar_visible(true)`. When it is shown, `board_layout()` reserves a
+14 px bar and an 8 px gap, and drawing and click mapping both use that layout.
+
+- `set_evaluation(white_centipawns)` takes White's point of view. The caller converts the side to move.
+- The bar fills from the bottom for White and from the top for Black. The share is a logistic curve of
+  the score (the lichess winning-chances curve), so a normal score always leaves both colours showing. Only
+  a forced mate, passed with `mate = true`, fills the bar completely. With no evaluation it is grey.
+- The drawn value eases toward the latest score (about 160 ms), so a stream of refinements glides rather
+  than jumping.
+- `set_fen()` and `play_move()` clear the evaluation, so the bar never shows a score for a position
+  it was not computed for.
+
+## Input lock
+
+`set_input_enabled(false)` makes clicks do nothing and clears any selection. The widget has no
+concept of a game ending: the Play tab turns the input off when a clock runs out. Engine moves
+still play through `play_move()`, so the caller must discard them itself.
+
 ## Known limitations
 
 - The FEN probe is deliberately permissive about what shakmaty accepts: a position whose castling

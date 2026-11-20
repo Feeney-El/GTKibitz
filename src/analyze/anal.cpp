@@ -1,7 +1,23 @@
 #include "anal.h"
+#include "chess_logic_rs.h"
 #include <gtk/gtk.h>
 
+#include <algorithm>
+#include <cstdlib>
+#include <iomanip>
+#include <sstream>
+
 namespace {
+
+constexpr int kMateCp = 1000;
+
+#if defined(_WIN32)
+const char* const kEvalEnginePath = "C:/Users/wangt/Documents/engine/Raphael-4.2.0-Windows-avx2.exe";
+#elif defined(__APPLE__)
+const char* const kEvalEnginePath = "/Users/tao/Documents/Patricia-5/engine/patricia";
+#else
+const char* const kEvalEnginePath = "/home/wt/Documents/patricia-v3/patricia_v3";
+#endif
 
 std::string trimmed(const Glib::ustring& text) {
     std::string s = text.raw();
@@ -9,6 +25,55 @@ std::string trimmed(const Glib::ustring& text) {
     if (first == std::string::npos) return {};
     const auto last = s.find_last_not_of(" \t\r\n");
     return s.substr(first, last - first + 1);
+}
+
+// Reads one UCI "info" line. The score is from the side to move, so it is converted to White's
+// point of view. Returns false for lines without a depth and a score, such as currmove lines.
+// A forced mate is reported as mate with the winner's sign; mate_moves 0 means the side to move
+// is checkmated already.
+bool parse_info_line(const std::string& line, const std::string& fen, EvalResult& result) {
+    std::istringstream in(line);
+    std::string token;
+    if (!(in >> token) || token != "info") return false;
+
+    bool has_depth = false;
+    bool has_score = false;
+    int stm_cp = 0;
+    result.ok = false;
+    result.mate = false;
+    result.mate_moves = 0;
+    while (in >> token) {
+        if (token == "depth") {
+            has_depth = static_cast<bool>(in >> result.depth);
+        } else if (token == "score") {
+            std::string kind;
+            int value = 0;
+            if (!(in >> kind >> value)) return false;
+            if (kind == "cp") {
+                stm_cp = std::clamp(value, -kMateCp, kMateCp);
+                result.ok = true;
+            } else if (kind == "mate") {
+                stm_cp = value > 0 ? kMateCp : -kMateCp;
+                result.mate = true;
+                result.mate_moves = std::abs(value);
+                result.ok = true;
+            }
+            has_score = true;
+        }
+    }
+    if (!has_depth || !has_score) return false;
+
+    std::istringstream fen_in(fen);
+    std::string board, side;
+    fen_in >> board >> side;
+    result.white_centipawns = side == "b" ? -stm_cp : stm_cp;
+    return true;
+}
+
+std::string pawns_text(int white_cp) {
+    std::ostringstream out;
+    out << std::showpos << std::fixed << std::setprecision(2) << white_cp / 100.0;
+    return out.str();
 }
 
 } // namespace
@@ -66,8 +131,14 @@ AnalyzeTab::AnalyzeTab() {
     m_pgn_button.set_tooltip_text("Loading a game from PGN is not implemented yet");
 
     // -------------------------------------------------------------
-    // Right pane: the two inputs at the top, everything below left free for the
-    // analysis panel that is still being designed.
+    // Evaluation status and plot, below the inputs.
+    // -------------------------------------------------------------
+    m_eval_status.set_xalign(0.0);
+    m_eval_status.set_wrap(true);
+    m_eval_plot.set_vexpand(true);
+
+    // -------------------------------------------------------------
+    // Right pane: the two inputs at the top, the evaluation curve below them.
     // -------------------------------------------------------------
     m_eval_region.set_size_request(320, 100);
     m_eval_region.append(m_fen_box);
@@ -75,11 +146,12 @@ AnalyzeTab::AnalyzeTab() {
     m_eval_region.append(m_pgn_label);
     m_eval_region.append(m_pgn_scrolled);
     m_eval_region.append(m_pgn_button);
-    m_eval_region.append(m_reserved_space);
-    m_reserved_space.set_vexpand(true);
+    m_eval_region.append(m_eval_status);
+    m_eval_region.append(m_eval_plot);
 
     // Board on the left, the inputs on the right — the same shape as the Play tab.
-    // The board keeps its own click-to-move behaviour; nothing listens for its moves.
+    m_board_analyze.set_evaluation_bar_visible(true);
+
     m_analyze_pane.set_start_child(m_board_analyze);
     m_analyze_pane.set_resize_start_child(true);
     m_analyze_pane.set_shrink_start_child(false);
@@ -96,6 +168,38 @@ AnalyzeTab::AnalyzeTab() {
 
     // Give the board the larger share of the initial width.
     m_analyze_pane.set_position(460);
+
+    m_board_analyze.signal_move_played().connect(
+        sigc::mem_fun(*this, &AnalyzeTab::on_board_move_played));
+    m_eval_dispatcher.connect(sigc::mem_fun(*this, &AnalyzeTab::on_evaluation_finished));
+
+    m_eval_engine = chess_engine_launch(kEvalEnginePath);
+    if (m_eval_engine) {
+        chess_engine_send(m_eval_engine, "uci");
+        m_eval_thread = std::thread(&AnalyzeTab::eval_worker, this);
+        request_evaluation();
+    } else {
+        m_eval_status.set_text(std::string("No evaluation engine found at ") + kEvalEnginePath);
+    }
+}
+
+AnalyzeTab::~AnalyzeTab() {
+    {
+        std::lock_guard<std::mutex> lock(m_eval_mutex);
+        m_eval_stop = true;
+        if (m_eval_searching) {
+            chess_engine_send(m_eval_engine, "stop");
+        }
+    }
+    m_eval_cv.notify_all();
+    if (m_eval_thread.joinable()) {
+        m_eval_thread.join();
+    }
+    if (m_eval_engine) {
+        chess_engine_terminate(m_eval_engine);
+        chess_engine_destroy(m_eval_engine);
+        m_eval_engine = nullptr;
+    }
 }
 
 void AnalyzeTab::on_load_fen() {
@@ -110,6 +214,9 @@ void AnalyzeTab::on_load_fen() {
     // no second probe of the logic library here.
     if (m_board_analyze.set_fen(fen)) {
         show_fen_status("Position loaded.", true);
+        m_ply = 0;
+        m_eval_plot.clear();
+        request_evaluation();
     } else {
         show_fen_status("Not a legal FEN — the board is unchanged.", false);
     }
@@ -119,4 +226,119 @@ void AnalyzeTab::show_fen_status(const std::string& message, bool ok) {
     const char* colour = ok ? "#1a7f37" : "#c01c28";
     m_fen_status.set_markup("<span foreground=\"" + std::string(colour) + "\">" +
                             Glib::Markup::escape_text(message).raw() + "</span>");
+}
+
+void AnalyzeTab::on_board_move_played(const std::string& /* uci_move */) {
+    ++m_ply;
+    request_evaluation();
+}
+
+// Replaces the position being analysed. A search already running is stopped, and the worker
+// starts the new position once that search reports its bestmove.
+void AnalyzeTab::request_evaluation() {
+    if (!m_eval_engine) return;
+    {
+        std::lock_guard<std::mutex> lock(m_eval_mutex);
+        m_eval_request = EvalRequest{m_board_analyze.get_fen(), m_ply};
+        m_eval_has_request = true;
+        if (m_eval_searching) {
+            chess_engine_send(m_eval_engine, "stop");
+        }
+    }
+    m_eval_cv.notify_one();
+    m_eval_status.set_text("Evaluating…");
+}
+
+// Analysis runs until the position changes, like an analysis board on a web site: the engine
+// searches deeper and deeper, and every info line refines the score shown.
+void AnalyzeTab::eval_worker() {
+    chess_engine_send(m_eval_engine, "isready");
+    chess_engine_free_string(chess_engine_read_until(m_eval_engine, "readyok"));
+
+    for (;;) {
+        EvalRequest request;
+        {
+            std::unique_lock<std::mutex> lock(m_eval_mutex);
+            m_eval_cv.wait(lock, [this] { return m_eval_stop || m_eval_has_request; });
+            if (m_eval_stop) return;
+            request = m_eval_request;
+            m_eval_has_request = false;
+            m_eval_searching = true;
+            chess_engine_send(m_eval_engine, ("position fen " + request.fen).c_str());
+            chess_engine_send(m_eval_engine, "go infinite");
+        }
+
+        stream_search(request.fen, request.ply);
+
+        std::lock_guard<std::mutex> lock(m_eval_mutex);
+        m_eval_searching = false;
+    }
+}
+
+// Reads the search's output until its bestmove, posting every scored info line to the GUI thread.
+void AnalyzeTab::stream_search(const std::string& fen, int ply) {
+    bool posted = false;
+    for (;;) {
+        char* raw = chess_engine_read_line(m_eval_engine);
+        if (!raw) return;
+        const std::string line = raw;
+        chess_engine_free_string(raw);
+
+        if (line.rfind("bestmove", 0) == 0) {
+            // A terminal position (checkmate) gets a bestmove with no score. A search stopped for a
+            // newer position reports nothing, because that position is already queued.
+            std::lock_guard<std::mutex> lock(m_eval_mutex);
+            if (!posted && !m_eval_has_request) {
+                m_eval_result = EvalResult{fen, ply, false, 0, 0};
+                m_eval_has_result = true;
+                m_eval_dispatcher.emit();
+            }
+            return;
+        }
+
+        EvalResult result;
+        result.fen = fen;
+        result.ply = ply;
+        if (!parse_info_line(line, fen, result)) continue;
+
+        posted = true;
+        {
+            std::lock_guard<std::mutex> lock(m_eval_mutex);
+            m_eval_result = result;
+            m_eval_has_result = true;
+        }
+        m_eval_dispatcher.emit();
+    }
+}
+
+void AnalyzeTab::on_evaluation_finished() {
+    EvalResult result;
+    {
+        std::lock_guard<std::mutex> lock(m_eval_mutex);
+        if (!m_eval_has_result) return;
+        result = m_eval_result;
+        m_eval_has_result = false;
+    }
+
+    // The board or the ply moved on while the engine was thinking: a newer request is queued.
+    if (result.fen != m_board_analyze.get_fen() || result.ply != m_ply) return;
+
+    if (!result.ok) {
+        m_eval_status.set_text("The engine returned no score for this position.");
+        return;
+    }
+
+    m_board_analyze.set_evaluation(result.white_centipawns, result.mate);
+    m_eval_plot.add_point(result.ply, result.white_centipawns);
+
+    const std::string winner = result.white_centipawns > 0 ? "White" : "Black";
+    if (result.mate && result.mate_moves == 0) {
+        m_eval_status.set_text("Checkmate: " + winner + " wins");
+    } else if (result.mate) {
+        m_eval_status.set_text("Mate in " + std::to_string(result.mate_moves) + " for " + winner +
+                               ", depth " + std::to_string(result.depth));
+    } else {
+        m_eval_status.set_text("Evaluation (White): " + pawns_text(result.white_centipawns) +
+                               " pawns, depth " + std::to_string(result.depth));
+    }
 }

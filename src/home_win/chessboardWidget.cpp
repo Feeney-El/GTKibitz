@@ -17,6 +17,18 @@
 #include <string>
 #include <vector>
 
+namespace {
+constexpr double kEvalBarWidth = 14.0;
+constexpr double kEvalBarGap = 8.0;
+
+// Share of the bar that White fills for a score in centipawns. The logistic curve is the one
+// lichess uses for winning chances: it never reaches 0 or 1, so a normal score always leaves
+// some of both colours showing, and only a forced mate fills the bar.
+double white_share_for(double centipawns) {
+    return 1.0 / (1.0 + std::exp(-0.00368208 * centipawns));
+}
+}
+
 ChessboardWidget::ChessboardWidget() {
     set_hexpand(true);
     set_vexpand(true);
@@ -50,6 +62,7 @@ ChessboardWidget::~ChessboardWidget() {
     if (m_anim_connection) {
         m_anim_connection.disconnect();
     }
+    m_eval_anim_connection.disconnect();
 }
 
 void ChessboardWidget::load_pieces() {
@@ -104,8 +117,59 @@ bool ChessboardWidget::set_fen(const std::string& fen) {
     clear_selection();
     // A new position has no last move: drop the previous one's highlight.
     m_uci_move_list.clear();
+    clear_evaluation();
     queue_draw();
 
+    return true;
+}
+
+void ChessboardWidget::board_layout(int width, int height, double& offset_x, double& offset_y, double& scaled) const {
+    const double reserved = m_eval_bar_visible ? kEvalBarWidth + kEvalBarGap : 0.0;
+    const double board_w = m_board_surface->get_width();
+    const double board_h = m_board_surface->get_height();
+
+    scaled = std::max(0.0, std::min((width - reserved) / board_w, height / board_h));
+    offset_x = (width - (board_w * scaled + reserved)) / 2.0;
+    offset_y = (height - board_h * scaled) / 2.0;
+}
+
+void ChessboardWidget::set_evaluation_bar_visible(bool visible) {
+    m_eval_bar_visible = visible;
+    queue_draw();
+}
+
+void ChessboardWidget::set_evaluation(int white_centipawns, bool mate) {
+    m_evaluation = white_centipawns;
+    m_eval_mate = mate;
+    m_has_evaluation = true;
+    if (!m_eval_animating) {
+        m_eval_animating = true;
+        m_eval_anim_connection = Glib::signal_timeout().connect(
+            sigc::mem_fun(*this, &ChessboardWidget::on_eval_animate), 16);
+    }
+    queue_draw();
+}
+
+void ChessboardWidget::clear_evaluation() {
+    m_eval_anim_connection.disconnect();
+    m_eval_animating = false;
+    m_evaluation = 0;
+    m_eval_mate = false;
+    m_shown_evaluation = 0.0;
+    m_has_evaluation = false;
+    queue_draw();
+}
+
+bool ChessboardWidget::on_eval_animate() {
+    const double diff = m_evaluation - m_shown_evaluation;
+    if (std::abs(diff) < 0.5) {
+        m_shown_evaluation = m_evaluation;
+        m_eval_animating = false;
+        queue_draw();
+        return false;
+    }
+    m_shown_evaluation += diff * 0.2;
+    queue_draw();
     return true;
 }
 
@@ -114,6 +178,12 @@ void ChessboardWidget::flip_board() {
     clear_selection();
     queue_draw();
     
+}
+
+void ChessboardWidget::set_input_enabled(bool enabled) {
+    m_input_enabled = enabled;
+    if (!enabled) clear_selection();
+    queue_draw();
 }
 
 void ChessboardWidget::clear_selection() {
@@ -150,6 +220,7 @@ bool ChessboardWidget::play_move(const std::string& uci_move) {
 
         m_fen = std::string(next_fen_buffer.data());
         m_uci_move_list.push_back(uci_move);
+        clear_evaluation();
 
         update_board_from_fen();
         clear_selection();
@@ -295,17 +366,15 @@ std::string ChessboardWidget::show_prom_alert() {
 }
 
 void ChessboardWidget::on_mouse_clicked(int /* n_press */, double x, double y) {
-    if (!m_board_surface) return;
+    if (!m_board_surface || !m_input_enabled) return;
     
     int width  = get_width();
     int height = get_height();
-    
-    double scale_x = static_cast<double>(width)  / m_board_surface->get_width();
-    double scale_y = static_cast<double>(height) / m_board_surface->get_height();
-    double scaled  = std::min(scale_x, scale_y);
-    
-    double top_left_x = (width  - m_board_surface->get_width()  * scaled) / 2.0;
-    double top_left_y = (height - m_board_surface->get_height() * scaled) / 2.0;
+
+    double top_left_x = 0.0;
+    double top_left_y = 0.0;
+    double scaled     = 0.0;
+    board_layout(width, height, top_left_x, top_left_y, scaled);
     double sq_len     = (m_board_surface->get_width() * scaled) / 8.0;
     
     int v_col = static_cast<int>(std::floor((x - top_left_x) / sq_len));
@@ -402,14 +471,44 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
     if (width <= 0 || height <= 0 || !m_board_surface) return;
     
     cr->save();
-    
-    double scale_x = static_cast<double>(width)  / m_board_surface->get_width();
-    double scale_y = static_cast<double>(height) / m_board_surface->get_height();
-    double scaled  = std::min(scale_x, scale_y);
-    
-    double offset_x = (width  - m_board_surface->get_width()  * scaled) / 2.0;
-    double offset_y = (height - m_board_surface->get_height() * scaled) / 2.0;
-    
+
+    double offset_x = 0.0;
+    double offset_y = 0.0;
+    double scaled   = 0.0;
+    board_layout(width, height, offset_x, offset_y, scaled);
+
+    // Evaluation bar, in device space, beside the board. White's share fills from the bottom.
+    if (m_eval_bar_visible) {
+        const double bar_x = offset_x + m_board_surface->get_width() * scaled + kEvalBarGap;
+        const double bar_y = offset_y;
+        const double bar_h = m_board_surface->get_height() * scaled;
+
+        cr->save();
+        if (m_has_evaluation) {
+            const double white_share = m_eval_mate ? (m_evaluation > 0 ? 1.0 : 0.0)
+                                                   : white_share_for(m_shown_evaluation);
+            cr->set_source_rgb(0.15, 0.15, 0.15);
+            cr->rectangle(bar_x, bar_y, kEvalBarWidth, bar_h);
+            cr->fill();
+            cr->set_source_rgb(0.92, 0.92, 0.92);
+            cr->rectangle(bar_x, bar_y + bar_h * (1.0 - white_share), kEvalBarWidth, bar_h * white_share);
+            cr->fill();
+        } else {
+            cr->set_source_rgb(0.5, 0.5, 0.5);
+            cr->rectangle(bar_x, bar_y, kEvalBarWidth, bar_h);
+            cr->fill();
+        }
+        cr->set_source_rgba(0.5, 0.5, 0.5, 1.0);
+        cr->set_line_width(1.0);
+        cr->move_to(bar_x, bar_y + bar_h / 2.0);
+        cr->line_to(bar_x + kEvalBarWidth, bar_y + bar_h / 2.0);
+        cr->stroke();
+        cr->set_source_rgba(0.0, 0.0, 0.0, 0.6);
+        cr->rectangle(bar_x + 0.5, bar_y + 0.5, kEvalBarWidth - 1.0, bar_h - 1.0);
+        cr->stroke();
+        cr->restore();
+    }
+
     cr->translate(offset_x, offset_y);
     cr->scale(scaled, scaled);
     
