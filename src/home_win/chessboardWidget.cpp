@@ -4,6 +4,7 @@
 #include "chess_logic_rs.h" // Rust FFI bindings
 
 #include <cairomm/surface.h>
+#include <cmath>
 #include <exception>
 #include <gdkmm/pixbuf.h>
 #include <gdkmm/texture.h>
@@ -147,6 +148,16 @@ void ChessboardWidget::set_evaluation(int white_centipawns, bool mate) {
         m_eval_anim_connection = Glib::signal_timeout().connect(
             sigc::mem_fun(*this, &ChessboardWidget::on_eval_animate), 16);
     }
+    queue_draw();
+}
+
+void ChessboardWidget::set_arrow(const std::string& uci_move) {
+    m_arrow_move = uci_move;
+    queue_draw();
+}
+
+void ChessboardWidget::clear_arrow() {
+    m_arrow_move.clear();
     queue_draw();
 }
 
@@ -647,5 +658,42 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
         }
     }
     
+    // 7. Best-move arrow, drawn over the pieces from the origin square to the destination.
+    if (m_arrow_move.length() >= 4) {
+        auto [fr, fc] = algebraic_to_logical(m_arrow_move.substr(0, 2));
+        auto [tr, tc] = algebraic_to_logical(m_arrow_move.substr(2, 2));
+        const bool on_board = fr >= 0 && fr < 8 && fc >= 0 && fc < 8 && tr >= 0 && tr < 8 && tc >= 0 && tc < 8;
+        if (on_board && (fr != tr || fc != tc)) {
+            auto [fvr, fvc] = visual_to_logical(fr, fc);
+            auto [tvr, tvc] = visual_to_logical(tr, tc);
+            const double x0 = (fvc + 0.5) * sq_w;
+            const double y0 = (fvr + 0.5) * sq_h;
+            const double x1 = (tvc + 0.5) * sq_w;
+            const double y1 = (tvr + 0.5) * sq_h;
+            const double len = std::hypot(x1 - x0, y1 - y0);
+            const double ux = (x1 - x0) / len;
+            const double uy = (y1 - y0) / len;
+
+            const double tip_x = x1 - ux * sq_w * 0.3;
+            const double tip_y = y1 - uy * sq_w * 0.3;
+            const double base_x = tip_x - ux * sq_w * 0.35;
+            const double base_y = tip_y - uy * sq_w * 0.35;
+            const double half_w = sq_w * 0.22;
+
+            cr->save();
+            cr->set_source_rgba(0.15, 0.6, 0.25, 0.8);
+            cr->set_line_width(sq_w * 0.14);
+            cr->move_to(x0, y0);
+            cr->line_to(base_x, base_y);
+            cr->stroke();
+            cr->move_to(tip_x, tip_y);
+            cr->line_to(base_x - uy * half_w, base_y + ux * half_w);
+            cr->line_to(base_x + uy * half_w, base_y - ux * half_w);
+            cr->close_path();
+            cr->fill();
+            cr->restore();
+        }
+    }
+
     cr->restore();
 }

@@ -42,9 +42,12 @@ bool parse_info_line(const std::string& line, const std::string& fen, EvalResult
     result.ok = false;
     result.mate = false;
     result.mate_moves = 0;
+    result.best_move.clear();
     while (in >> token) {
         if (token == "depth") {
             has_depth = static_cast<bool>(in >> result.depth);
+        } else if (token == "pv") {
+            in >> result.best_move;
         } else if (token == "score") {
             std::string kind;
             int value = 0;
@@ -138,25 +141,40 @@ AnalyzeTab::AnalyzeTab() {
     m_eval_plot.set_vexpand(true);
 
     // -------------------------------------------------------------
-    // Right pane: the two inputs at the top, the evaluation curve below them.
+    // Input pane: FEN and PGN. Plot pane: the engine card, then the evaluation status and curve.
     // -------------------------------------------------------------
-    m_eval_region.set_size_request(320, 100);
-    m_eval_region.append(m_fen_box);
-    m_eval_region.append(m_fen_status);
-    m_eval_region.append(m_pgn_label);
-    m_eval_region.append(m_pgn_scrolled);
-    m_eval_region.append(m_pgn_button);
-    m_eval_region.append(m_eval_status);
-    m_eval_region.append(m_eval_plot);
+    m_input_region.set_size_request(300, 100);
+    m_input_region.append(m_fen_box);
+    m_input_region.append(m_fen_status);
+    m_input_region.append(m_pgn_label);
+    m_input_region.append(m_pgn_scrolled);
+    m_input_region.append(m_pgn_button);
 
-    // Board on the left, the inputs on the right — the same shape as the Play tab.
+    m_plot_region.set_size_request(260, 100);
+    m_plot_region.append(m_engine_card);
+    m_plot_region.append(m_eval_status);
+    m_plot_region.append(m_eval_plot);
+
+    m_engine_card.signal_toggle_requested().connect(sigc::mem_fun(*this, &AnalyzeTab::on_engine_toggled));
+    m_engine_card.set_status("Engine off");
+
+    m_inner_pane.set_start_child(m_input_region);
+    m_inner_pane.set_resize_start_child(false);
+    m_inner_pane.set_shrink_start_child(false);
+    m_inner_pane.set_end_child(m_plot_region);
+    m_inner_pane.set_resize_end_child(true);
+    m_inner_pane.set_shrink_end_child(false);
+    m_inner_pane.set_wide_handle(true);
+    m_inner_pane.set_position(380);
+
+    // Board on the left, the inputs and plot on the right — the same shape as the Play tab.
     m_board_analyze.set_evaluation_bar_visible(true);
 
     m_analyze_pane.set_start_child(m_board_analyze);
     m_analyze_pane.set_resize_start_child(true);
     m_analyze_pane.set_shrink_start_child(false);
 
-    m_analyze_pane.set_end_child(m_eval_region);
+    m_analyze_pane.set_end_child(m_inner_pane);
     m_analyze_pane.set_resize_end_child(false);
     m_analyze_pane.set_shrink_end_child(false);
 
@@ -173,17 +191,46 @@ AnalyzeTab::AnalyzeTab() {
         sigc::mem_fun(*this, &AnalyzeTab::on_board_move_played));
     m_eval_dispatcher.connect(sigc::mem_fun(*this, &AnalyzeTab::on_evaluation_finished));
 
-    m_eval_engine = chess_engine_launch(kEvalEnginePath);
-    if (m_eval_engine) {
-        chess_engine_send(m_eval_engine, "uci");
-        m_eval_thread = std::thread(&AnalyzeTab::eval_worker, this);
-        request_evaluation();
-    } else {
-        m_eval_status.set_text(std::string("No evaluation engine found at ") + kEvalEnginePath);
-    }
+    m_eval_status.set_text("Start the engine to evaluate this position.");
 }
 
 AnalyzeTab::~AnalyzeTab() {
+    stop_engine();
+}
+
+// The engine card's button: starts the engine when it is off, stops it when it is running.
+void AnalyzeTab::on_engine_toggled() {
+    if (m_eval_engine) {
+        stop_engine();
+    } else {
+        start_engine();
+    }
+}
+
+void AnalyzeTab::start_engine() {
+    m_eval_engine = chess_engine_launch(kEvalEnginePath);
+    if (!m_eval_engine) {
+        m_eval_status.set_text(std::string("No evaluation engine found at ") + kEvalEnginePath);
+        m_engine_card.set_status("Engine not found");
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_eval_mutex);
+        m_eval_stop = false;
+        m_eval_has_request = false;
+        m_eval_has_result = false;
+    }
+    chess_engine_send(m_eval_engine, "uci");
+    m_eval_thread = std::thread(&AnalyzeTab::eval_worker, this);
+    m_engine_card.set_running(true);
+    m_engine_card.set_status("Starting…");
+    request_evaluation();
+}
+
+// Stops the search, joins the worker, and quits the engine. The bar and arrow go with it; the plot
+// keeps its history so the curve survives a pause.
+void AnalyzeTab::stop_engine() {
+    if (!m_eval_engine) return;
     {
         std::lock_guard<std::mutex> lock(m_eval_mutex);
         m_eval_stop = true;
@@ -195,11 +242,20 @@ AnalyzeTab::~AnalyzeTab() {
     if (m_eval_thread.joinable()) {
         m_eval_thread.join();
     }
-    if (m_eval_engine) {
-        chess_engine_terminate(m_eval_engine);
-        chess_engine_destroy(m_eval_engine);
-        m_eval_engine = nullptr;
+    chess_engine_terminate(m_eval_engine);
+    chess_engine_destroy(m_eval_engine);
+    m_eval_engine = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_eval_mutex);
+        m_eval_has_request = false;
+        m_eval_has_result = false;
     }
+
+    m_board_analyze.clear_evaluation();
+    m_board_analyze.clear_arrow();
+    m_engine_card.set_running(false);
+    m_engine_card.set_status("Engine off");
+    m_eval_status.set_text("Engine off. Start it to evaluate this position.");
 }
 
 void AnalyzeTab::on_load_fen() {
@@ -237,6 +293,7 @@ void AnalyzeTab::on_board_move_played(const std::string& /* uci_move */) {
 // starts the new position once that search reports its bestmove.
 void AnalyzeTab::request_evaluation() {
     if (!m_eval_engine) return;
+    m_board_analyze.clear_arrow();
     {
         std::lock_guard<std::mutex> lock(m_eval_mutex);
         m_eval_request = EvalRequest{m_board_analyze.get_fen(), m_ply};
@@ -320,14 +377,24 @@ void AnalyzeTab::on_evaluation_finished() {
         m_eval_has_result = false;
     }
 
+    // The engine was stopped while a result was queued.
+    if (!m_eval_engine) return;
+
     // The board or the ply moved on while the engine was thinking: a newer request is queued.
     if (result.fen != m_board_analyze.get_fen() || result.ply != m_ply) return;
+
+    if (result.best_move.empty()) {
+        m_board_analyze.clear_arrow();
+    } else {
+        m_board_analyze.set_arrow(result.best_move);
+    }
 
     if (!result.ok) {
         m_eval_status.set_text("The engine returned no score for this position.");
         return;
     }
 
+    m_engine_card.set_status("Running · depth " + std::to_string(result.depth));
     m_board_analyze.set_evaluation(result.white_centipawns, result.mate);
     m_eval_plot.add_point(result.ply, result.white_centipawns);
 

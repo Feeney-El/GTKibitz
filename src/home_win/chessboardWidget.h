@@ -42,6 +42,10 @@ public:
     bool has_evaluation() const { return m_has_evaluation; }
     int evaluation() const { return m_evaluation; }
 
+    // Best-move arrow over the board, from a UCI move; only the Analyze tab draws one.
+    void set_arrow(const std::string& uci_move);
+    void clear_arrow();
+
     // Signal emitted when the user makes a valid move with the mouse
     sigc::signal<void(const std::string& /* uci_move */)> signal_move_played() {
         return m_signal_move_played;
@@ -75,6 +79,8 @@ private:
     int m_select_col = -1;
     std::vector<std::string> m_valid_destinations;
     std::vector<std::string> m_uci_move_list;
+
+    std::string m_arrow_move;
 
     bool m_eval_bar_visible = false;
     bool m_has_evaluation = false;

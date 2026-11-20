@@ -11,8 +11,8 @@ references: [chessboard-widget]
 The Analyze tab (`src/analyze/anal.{h,cpp}`) is the workspace for examining a position rather than
 playing a game. It shows a board you can move pieces on, beside a pane where a position can be loaded
 by pasting a **FEN**, or a game pasted as **PGN** into a text area. It also shows the board's
-evaluation: a bar beside the board and a centipawn curve in the right pane. Reading that PGN and
-variations are not built yet.
+evaluation: a bar beside the board, a best-move arrow on the board, and a centipawn curve. The engine
+is started and stopped from an engine card. Reading that PGN and variations are not built yet.
 
 ## Boundary
 
@@ -31,8 +31,10 @@ variations are not built yet.
 ## Evaluation
 
 - **Engine.** On macOS, `~/Documents/Patricia-5/engine/patricia` at full strength (`UCI_LimitStrength`
-  left at its default). Other platforms reuse the Play tab's paths. A missing binary is reported on
-  the status line, and the board and plot keep working without it.
+  left at its default). Other platforms reuse the Play tab's paths. The engine is off when the tab
+  opens and runs only while the engine card says *Stop engine*: the card's button starts it, and it
+  stops it again. A missing binary is reported on the status line and the card, and the board and plot
+  keep working without it.
 - **Search.** `go infinite`: analysis runs until the position changes, like the analysis boards on
   lichess and chess.com. The engine searches deeper and deeper, and each `info` line with a depth and a
   score refines the bar, the status line and the plot's current point. Stopping and starting are the
@@ -47,23 +49,33 @@ variations are not built yet.
 - **Threading.** One worker thread reads the engine's output line by line. The GUI thread sends `stop`
   when the position changes, and the worker starts the new position once the old search reports its
   `bestmove`. Each scored line is posted through a `Glib::Dispatcher`, and a result is dropped if the
-  board's FEN or the ply has moved on since it was requested. A checkmated position reports no score.
-  The destructor sends `stop`, joins the worker, and then quits the engine.
+  board's FEN or the ply has moved on since it was requested, or if the engine has been stopped. A
+  checkmated position reports no score. Stopping the engine (the card's button, or the destructor)
+  sends `stop`, joins the worker, and then quits the engine.
 - **Bar motion.** `ChessboardWidget` eases the bar toward each new score (about 160 ms), so refinements
   glide instead of jumping.
+- **Best-move arrow.** The first move of the `pv` in the latest scored line is drawn on the board as an
+  arrow. It follows the same refinements as the bar, is cleared as soon as the position changes, and is
+  cleared when the engine stops. A result with no `pv` (checkmate) shows no arrow.
 - **Plot x axis.** Plies since the position was loaded: the loaded position is 0, and each board move
-  adds 1. Loading a new FEN clears the plot. `EvalPlotWidget` (`src/home_win/eval_plot_widget.{h,cpp}`)
+  adds 1. Loading a new FEN clears the plot. Moves made while the engine is stopped advance the ply but
+  add no point, so the curve bridges the gap. `EvalPlotWidget` (`src/home_win/eval_plot_widget.{h,cpp}`)
   draws the curve on a plain white background. The area between the curve and the zero line is filled
   white where White is ahead and black where Black is, switching at each zero crossing. The zero line is
   the only reference line; there are no grid lines.
 
 ## Decisions
 
-- **Layout mirrors the Play tab**: horizontal `Gtk::Paned`, wide handle, margin 10, board as start
-  child (resize yes, shrink no) and the input pane as end child (resize no, shrink no). The pane's
-  minimum width is 320 — a standard start FEN is 56 characters, so it has to be readable — and the
-  splitter starts at 460 so the board keeps the larger share. The plot takes the pane's remaining
-  height, below the inputs.
+- **Three panes: board | inputs | plot.** The outer horizontal `Gtk::Paned` holds the board (resize
+  yes, shrink no) and an inner horizontal `Gtk::Paned` (resize no, shrink no). The inner split holds the
+  FEN and PGN inputs on the left, starting at 380 px and at least 300 px wide, so a 56-character FEN stays
+  readable, and the engine card with the evaluation status and plot on the right, at least 260 px. The
+  outer splitter starts at 460 so the board keeps the larger share.
+  - *Rejected:* putting the engine card under the board or above the inputs. The card's score and the
+    curve it draws belong together, and the inputs pane stays input-only.
+- **The engine card is a `Gtk::Frame` with a status line and a Start/Stop button** (`EngineCard`,
+  `src/home_win/engine_card.{h,cpp}`). It only reports the press; `AnalyzeTab` decides what starts or
+  stops.
 - **FEN applies on button *or* Enter, with an inline status line** (green success / red failure) rather
   than a modal dialog or live application while typing. Inline keeps the user in the field, and there
   is an obvious moment to report an error; live application has no such moment and silently ignores
@@ -90,8 +102,8 @@ variations are not built yet.
 - A position can only be reached by pasting a FEN or by playing moves from the start — there is no
   import from the Play tab's game, no move list and no undo, so a misclick or a bad paste can only be
   corrected by loading another FEN.
-- An analysis runs until the position changes, so the engine uses one CPU core for as long as the
-  Analyze tab shows a position. There is no depth cap and no pause control.
+- An analysis runs until the position changes, so the engine uses one CPU core for as long as it is
+  running. The card's Stop button is the only pause; there is no depth cap.
 - Depth gains slow down quickly, so the bar settles in the first few seconds and moves only a little
   after that. A new position waits for the engine to acknowledge `stop`, which is near-instant under
   `go infinite`.

@@ -1,5 +1,6 @@
 #pragma once
 #include "src/home_win/chessboardWidget.h"
+#include "src/home_win/engine_card.h"
 #include "src/home_win/eval_plot_widget.h"
 #include <gtkmm.h>
 #include <gtkmm/paned.h>
@@ -20,6 +21,7 @@ struct EvalResult {
     int depth = 0;
     bool mate = false;
     int mate_moves = 0;
+    std::string best_move;
 };
 
 class AnalyzeTab : public Gtk::Box  {
@@ -38,6 +40,9 @@ protected:
     void eval_worker();
     void stream_search(const std::string& fen, int ply);
     void on_evaluation_finished();
+    void on_engine_toggled();
+    void start_engine();
+    void stop_engine();
 
     struct EvalRequest {
         std::string fen;
@@ -46,8 +51,12 @@ protected:
 
     ChessboardWidget m_board_analyze;
     Gtk::Paned m_analyze_pane{Gtk::Orientation::HORIZONTAL};
-    // Right pane: the position inputs, then the evaluation status and plot.
-    Gtk::Box m_eval_region{Gtk::Orientation::VERTICAL, 6};
+    // Right of the board: an inner split with the position inputs on the left and the engine
+    // card, evaluation status and plot on the right.
+    Gtk::Paned m_inner_pane{Gtk::Orientation::HORIZONTAL};
+    Gtk::Box m_input_region{Gtk::Orientation::VERTICAL, 6};
+    Gtk::Box m_plot_region{Gtk::Orientation::VERTICAL, 6};
+    EngineCard m_engine_card;
 
     // FEN input
     Gtk::Box m_fen_box{Gtk::Orientation::HORIZONTAL, 6};

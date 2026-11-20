@@ -79,6 +79,13 @@ tab turns it on with `set_evaluation_bar_visible(true)`. When it is shown, `boar
 - `set_fen()` and `play_move()` clear the evaluation, so the bar never shows a score for a position
   it was not computed for.
 
+## Best-move arrow
+
+`set_arrow(uci_move)` draws an arrow over the pieces from the origin square's centre to the destination,
+and `clear_arrow()` removes it. Only the Analyze tab draws one; the Play tab's hint is not wired to it.
+The arrow is in board space, so it follows a flipped board. `set_fen()` and `play_move()` do not clear it:
+the caller that owns the position clears it, as the Analyze tab does when the position changes.
+
 ## Input lock
 
 `set_input_enabled(false)` makes clicks do nothing and clears any selection. The widget has no
