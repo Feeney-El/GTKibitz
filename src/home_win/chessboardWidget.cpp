@@ -5,6 +5,7 @@
 
 #include <cairomm/surface.h>
 #include <cmath>
+#include <cstdio>
 #include <exception>
 #include <gdkmm/pixbuf.h>
 #include <gdkmm/texture.h>
@@ -21,6 +22,16 @@
 namespace {
 constexpr double kEvalBarWidth = 14.0;
 constexpr double kEvalBarGap = 8.0;
+// Room above and below the bar for its label, reserved only while the bar is shown.
+constexpr double kEvalLabelHeight = 18.0;
+
+// Score label in pawns from White's point of view, one decimal, with a sign (0.0 has none).
+std::string pawns_label(int white_centipawns) {
+    if (white_centipawns == 0) return "0.0";
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "%+.1f", white_centipawns / 100.0);
+    return buf;
+}
 
 // Share of the bar that White fills for a score in centipawns. The logistic curve is the one
 // lichess uses for winning chances: it never reaches 0 or 1, so a normal score always leaves
@@ -129,7 +140,8 @@ void ChessboardWidget::board_layout(int width, int height, double& offset_x, dou
     const double board_w = m_board_surface->get_width();
     const double board_h = m_board_surface->get_height();
 
-    scaled = std::max(0.0, std::min((width - reserved) / board_w, height / board_h));
+    const double label_h = m_eval_bar_visible ? kEvalLabelHeight : 0.0;
+    scaled = std::max(0.0, std::min((width - reserved) / board_w, (height - 2.0 * label_h) / board_h));
     offset_x = (width - (board_w * scaled + reserved)) / 2.0;
     offset_y = (height - board_h * scaled) / 2.0;
 }
@@ -139,9 +151,10 @@ void ChessboardWidget::set_evaluation_bar_visible(bool visible) {
     queue_draw();
 }
 
-void ChessboardWidget::set_evaluation(int white_centipawns, bool mate) {
+void ChessboardWidget::set_evaluation(int white_centipawns, bool mate, int mate_moves) {
     m_evaluation = white_centipawns;
     m_eval_mate = mate;
+    m_eval_mate_moves = mate_moves;
     m_has_evaluation = true;
     if (!m_eval_animating) {
         m_eval_animating = true;
@@ -166,6 +179,7 @@ void ChessboardWidget::clear_evaluation() {
     m_eval_animating = false;
     m_evaluation = 0;
     m_eval_mate = false;
+    m_eval_mate_moves = 0;
     m_shown_evaluation = 0.0;
     m_has_evaluation = false;
     queue_draw();
@@ -517,6 +531,23 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
         cr->set_source_rgba(0.0, 0.0, 0.0, 0.6);
         cr->rectangle(bar_x + 0.5, bar_y + 0.5, kEvalBarWidth - 1.0, bar_h - 1.0);
         cr->stroke();
+
+        // Score label: above the bar when White is ahead, below it when Black is ahead.
+        if (m_has_evaluation) {
+            const std::string text = m_eval_mate
+                ? "M" + std::to_string(m_eval_mate_moves)
+                : pawns_label(m_evaluation);
+            cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL, Cairo::ToyFontFace::Weight::BOLD);
+            cr->set_font_size(11.0);
+            Cairo::TextExtents ext;
+            cr->get_text_extents(text, ext);
+            const double text_x = std::max(0.0, std::min(bar_x + kEvalBarWidth / 2.0 - ext.width / 2.0,
+                                                         width - ext.width - 1.0));
+            const double text_y = m_evaluation > 0 ? bar_y - 5.0 : bar_y + bar_h + 14.0;
+            cr->set_source_rgb(0.2, 0.2, 0.2);
+            cr->move_to(text_x, text_y);
+            cr->show_text(text);
+        }
         cr->restore();
     }
 

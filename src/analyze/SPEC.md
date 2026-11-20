@@ -46,6 +46,11 @@ is started and stopped from an engine card. Reading that PGN and variations are 
   a win for the other side. The status line names the winner and the mate length.
 - **Bar scale.** The bar uses the logistic curve lichess uses for winning chances, so a normal score
   never fills it: -1 pawn shows about 40% white, -6 pawns about 9%, and only a forced mate fills it.
+- **Score label.** The bar carries its score as text: pawns with a sign, or `M<n>` for a forced mate
+  in `n` moves. The label sits above the bar when White is ahead and below it when Black is ahead; a
+  level score (0.0) sits below. Patricia reports a mate as `score mate n` in full moves, so the number
+  is the engine's own count, and it can only appear when the engine has found the mate. A score is
+  not shown for a checkmated position, because the engine sends no score for one.
 - **Threading.** One worker thread reads the engine's output line by line. The GUI thread sends `stop`
   when the position changes, and the worker starts the new position once the old search reports its
   `bestmove`. Each scored line is posted through a `Glib::Dispatcher`, and a result is dropped if the

@@ -36,8 +36,9 @@ public:
     // Evaluation bar to the right of the board; only the Analyze tab turns it on.
     void set_evaluation_bar_visible(bool visible);
     // Score from White's point of view, in centipawns (+ = White better). `mate` means the
-    // side ahead has a forced mate: the bar is then filled completely for that side.
-    void set_evaluation(int white_centipawns, bool mate = false);
+    // side ahead has a forced mate in `mate_moves` moves: the bar is then filled completely for
+    // that side, and its label reads M<mate_moves>.
+    void set_evaluation(int white_centipawns, bool mate = false, int mate_moves = 0);
     void clear_evaluation();
     bool has_evaluation() const { return m_has_evaluation; }
     int evaluation() const { return m_evaluation; }
@@ -85,6 +86,7 @@ private:
     bool m_eval_bar_visible = false;
     bool m_has_evaluation = false;
     bool m_eval_mate = false;
+    int m_eval_mate_moves = 0;
     int m_evaluation = 0;
     // The bar glides toward m_evaluation rather than jumping to it.
     double m_shown_evaluation = 0.0;

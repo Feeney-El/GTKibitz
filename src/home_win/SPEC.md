@@ -68,7 +68,8 @@ Analyze tab embed it, and every move — a human click or an engine reply — re
 
 The widget can draw a vertical evaluation bar to the right of the board, off by default. The Analyze
 tab turns it on with `set_evaluation_bar_visible(true)`. When it is shown, `board_layout()` reserves a
-14 px bar and an 8 px gap, and drawing and click mapping both use that layout.
+14 px bar, an 8 px gap, and an 18 px strip above and below the board for the score label, and drawing
+and click mapping both use that layout.
 
 - `set_evaluation(white_centipawns)` takes White's point of view. The caller converts the side to move.
 - The bar fills from the bottom for White and from the top for Black. The share is a logistic curve of
@@ -78,6 +79,8 @@ tab turns it on with `set_evaluation_bar_visible(true)`. When it is shown, `boar
   than jumping.
 - `set_fen()` and `play_move()` clear the evaluation, so the bar never shows a score for a position
   it was not computed for.
+- The score label is drawn above the bar when White is ahead and below it otherwise. It reads the
+  pawn score with a sign, or `M<n>` when `set_evaluation(cp, mate, n)` was given a forced mate.
 
 ## Best-move arrow
 

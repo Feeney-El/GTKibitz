@@ -395,7 +395,7 @@ void AnalyzeTab::on_evaluation_finished() {
     }
 
     m_engine_card.set_status("Running · depth " + std::to_string(result.depth));
-    m_board_analyze.set_evaluation(result.white_centipawns, result.mate);
+    m_board_analyze.set_evaluation(result.white_centipawns, result.mate, result.mate_moves);
     m_eval_plot.add_point(result.ply, result.white_centipawns);
 
     const std::string winner = result.white_centipawns > 0 ? "White" : "Black";
