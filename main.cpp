@@ -47,8 +47,9 @@ protected:
 
 int main(int argc, char* argv[]) {
     // Writing to an engine that has exited must fail with an error, not end the app.
-    std::signal(SIGPIPE, SIG_IGN);
-
+    #ifdef SIGPIPE
+        std::signal(SIGPIPE, SIG_IGN);
+    #endif
     // Read config.json before any tab is built: the tabs list the engines it holds.
     AppConfig::instance().load();
 
