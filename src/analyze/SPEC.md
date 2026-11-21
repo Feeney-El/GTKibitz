@@ -45,7 +45,8 @@ built yet.
 - **Sign.** UCI reports the score from the side to move. The tab converts it to White's point of view
   before it reaches the bar and plot, so the bar and plot never need to know whose turn it is.
 - **Mate.** A forced mate is reported to the bar as a mate, which fills it completely for the winner;
-  the score is also capped at ±1000 cp for the plot's y range. A checkmated side to move (`mate 0`) is
+  the plot caps its y range at ±1000 cp. Ordinary centipawn scores are not clamped, so the bar label
+  shows the real value. A checkmated side to move (`mate 0`) is
   a win for the other side. The status line names the winner and the mate length.
 - **Bar scale.** The bar uses the logistic curve lichess uses for winning chances, so a normal score
   never fills it: -1 pawn shows about 40% white, -6 pawns about 9%, and only a forced mate fills it.
@@ -64,7 +65,9 @@ built yet.
   glide instead of jumping.
 - **Best-move arrow.** The first move of the `pv` in the latest scored line is drawn on the board as an
   arrow. It follows the same refinements as the bar, is cleared as soon as the position changes, and is
-  cleared when the engine stops. A result with no `pv` (checkmate) shows no arrow.
+  cleared when the engine stops. A result with no `pv` (checkmate) shows no arrow. A promotion also
+  shows the promoted piece, semi-transparent, on the promotion square, so the engine's choice of queen,
+  rook, bishop or knight is visible.
 - **Plot x axis.** Plies since the position was loaded: the loaded position is 0, and each board move
   adds 1. Loading a new FEN clears the plot. Moves made while the engine is stopped advance the ply but
   add no point, so the curve bridges the gap. `EvalPlotWidget` (`src/home_win/eval_plot_widget.{h,cpp}`)

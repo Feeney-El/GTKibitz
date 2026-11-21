@@ -71,7 +71,7 @@ bool parse_info_line(const std::string& line, const std::string& fen, EvalResult
             int value = 0;
             if (!(in >> kind >> value)) return false;
             if (kind == "cp") {
-                stm_cp = std::clamp(value, -kMateCp, kMateCp);
+                stm_cp = value;
                 result.ok = true;
             } else if (kind == "mate") {
                 stm_cp = value > 0 ? kMateCp : -kMateCp;

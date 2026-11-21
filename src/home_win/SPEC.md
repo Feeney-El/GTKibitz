@@ -64,6 +64,11 @@ Analyze tab embed it, and every move — a human click or an engine reply — re
   `.expect("Failed to parse FEN")`, and the release profile sets `panic = "abort"`, so a bad FEN
   reaching it kills the process rather than returning an error.
 
+- **A click selects, or moves the selection, in one press.** With a piece selected, a click on a legal
+  destination plays the move. A click on any other square clears the selection and selects the clicked
+  piece, if the square holds one, so switching to another piece takes one click. A click on an empty
+  square or the selected square only clears the selection.
+
 ## Evaluation bar
 
 The widget can draw a vertical evaluation bar to the right of the board, off by default. The Analyze
@@ -85,7 +90,8 @@ and click mapping both use that layout.
 ## Best-move arrow
 
 `set_arrow(uci_move)` draws an arrow over the pieces from the origin square's centre to the destination,
-and `clear_arrow()` removes it. Only the Analyze tab draws one; the Play tab's hint is not wired to it.
+and `clear_arrow()` removes it. For a promotion (a five-character UCI move) the promoted piece is drawn
+at 45% opacity on the promotion square, in the colour of the side to move, under the arrow. Only the Analyze tab draws one; the Play tab's hint is not wired to it.
 The arrow is in board space, so it follows a flipped board. `set_fen()` and `play_move()` do not clear it:
 the caller that owns the position clears it, as the Analyze tab does when the position changes.
 

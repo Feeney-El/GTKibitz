@@ -4,6 +4,7 @@
 #include "chess_logic_rs.h" // Rust FFI bindings
 
 #include <cairomm/surface.h>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <exception>
@@ -438,29 +439,28 @@ void ChessboardWidget::on_mouse_clicked(int /* n_press */, double x, double y) {
             }
         }
         
-        if (!is_legal) {
-            clear_selection();
-            queue_draw();
+        if (is_legal) {
+            std::string uci_move = from_sq + to_sq;
+            bool is_pawn = (piece.size() == 2 && (piece[1] == 'P' || piece[1] == 'p'));
+            if (is_pawn && needs_prom) {
+                std::string prom = show_prom_alert();
+                if (prom.empty()) {
+                    clear_selection();
+                    queue_draw();
+                    return;
+                }
+                uci_move += prom;
+            }
+        
+            if (play_move(uci_move)) {
+                // Emit signal to parent tab (PlayTab or AnalyzeTab)
+                m_signal_move_played.emit(uci_move);
+            }
             return;
         }
-        
-        std::string uci_move = from_sq + to_sq;
-        bool is_pawn = (piece.size() == 2 && (piece[1] == 'P' || piece[1] == 'p'));
-        if (is_pawn && needs_prom) {
-            std::string prom = show_prom_alert();
-            if (prom.empty()) {
-                clear_selection();
-                queue_draw();
-                return;
-            }
-            uci_move += prom;
-        }
-        
-        if (play_move(uci_move)) {
-            // Emit signal to parent tab (PlayTab or AnalyzeTab)
-            m_signal_move_played.emit(uci_move);
-        }
-        return;
+
+        // Not a destination: the clicked square may hold another piece, which is selected below.
+        clear_selection();
     }
     
     // 4. Select piece
@@ -710,6 +710,26 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
             const double base_x = tip_x - ux * sq_w * 0.35;
             const double base_y = tip_y - uy * sq_w * 0.35;
             const double half_w = sq_w * 0.22;
+
+            // A promotion shows the piece it promotes to, semi-transparent on the promotion square,
+            // so the arrow's choice of piece (queen, rook, bishop or knight) is visible.
+            if (m_arrow_move.length() == 5) {
+                std::istringstream fen_in(m_fen);
+                std::string placement, side;
+                fen_in >> placement >> side;
+                const char promoted = static_cast<char>(std::toupper(static_cast<unsigned char>(m_arrow_move[4])));
+                const std::string code = std::string(side == "b" ? "b" : "w") + promoted;
+                auto piece = m_pieces.find(code);
+                if (piece != m_pieces.end() && piece->second) {
+                    auto surface = piece->second;
+                    cr->save();
+                    cr->translate(tvc * sq_w, tvr * sq_h);
+                    cr->scale(sq_w / surface->get_width(), sq_h / surface->get_height());
+                    cr->set_source(surface, 0, 0);
+                    cr->paint_with_alpha(0.45);
+                    cr->restore();
+                }
+            }
 
             cr->save();
             cr->set_source_rgba(0.15, 0.6, 0.25, 0.8);
