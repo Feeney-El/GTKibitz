@@ -249,7 +249,7 @@ bool ChessboardWidget::play_move(const std::string& uci_move, bool animate) {
 
         m_fen = std::string(next_fen_buffer.data());
         m_uci_move_list.push_back(uci_move);
-        clear_evaluation();
+        // The evaluation is kept: the bar glides from the last score to the next one when it arrives.
 
         update_board_from_fen();
         clear_selection();

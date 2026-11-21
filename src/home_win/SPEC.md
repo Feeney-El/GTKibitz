@@ -90,8 +90,9 @@ and click mapping both use that layout.
   a forced mate, passed with `mate = true`, fills the bar completely. With no evaluation it is grey.
 - The drawn value eases toward the latest score (about 160 ms), so a stream of refinements glides rather
   than jumping.
-- `set_fen()` and `play_move()` clear the evaluation, so the bar never shows a score for a position
-  it was not computed for.
+- `set_fen()` clears the evaluation, so a new position starts from grey. `play_move()` keeps the last score
+  and the bar's drawn position: until the next score arrives the bar shows the previous position's value,
+  then glides to the new one from where it is, not from zero.
 - The score label is drawn above the bar when White is ahead and below it otherwise. It reads the
   pawn score with a sign, or `M<n>` when `set_evaluation(cp, mate, n)` was given a forced mate.
 
