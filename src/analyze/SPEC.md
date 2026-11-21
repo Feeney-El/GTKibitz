@@ -92,6 +92,9 @@ built yet.
 - **The engine card is a `Gtk::Frame` with a status line and a Start/Stop button** (`EngineCard`,
   `src/home_win/engine_card.{h,cpp}`). It only reports the press; `AnalyzeTab` decides what starts or
   stops.
+- **Board controls sit in their own button pane** at the top of the input column, above the FEN row. The
+  pane is a box, so later board buttons are appended to it. The first is Flip, which reuses the Play tab's
+  flip icon and tooltip.
 - **FEN applies on button *or* Enter, with an inline status line** (green success / red failure) rather
   than a modal dialog or live application while typing. Inline keeps the user in the field, and there
   is an obvious moment to report an error; live application has no such moment and silently ignores

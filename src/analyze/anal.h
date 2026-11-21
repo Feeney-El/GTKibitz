@@ -43,6 +43,7 @@ protected:
     void stream_search(const std::string& fen, int ply);
     void on_evaluation_finished();
     void on_engine_toggled();
+    void on_flip_clicked();
     void on_engine_choice_changed();
     void refresh_engine_choices();
     void update_move_list();
@@ -76,6 +77,11 @@ protected:
     // The engine that is running, and the flag that ignores selection changes made by a refresh.
     EngineEntry m_eval_entry;
     bool m_refreshing_engines = false;
+
+    // Button pane above the inputs: board controls. New buttons are appended to m_button_pane.
+    Gtk::Box m_button_pane{Gtk::Orientation::HORIZONTAL, 6};
+    Gtk::Button m_flip_button;
+    Gtk::Image m_flip_icon;
 
     // FEN input
     Gtk::Box m_fen_box{Gtk::Orientation::HORIZONTAL, 6};

@@ -161,7 +161,16 @@ AnalyzeTab::AnalyzeTab() {
     // -------------------------------------------------------------
     // Input pane: FEN and PGN. Plot pane: the engine card, then the evaluation status and curve.
     // -------------------------------------------------------------
+    m_flip_icon.set("static/button/swap_vert_24dp_000000_FILL0_wght400_GRAD0_opsz24.png");
+    m_flip_icon.set_pixel_size(20);
+    m_flip_button.set_child(m_flip_icon);
+    m_flip_button.set_tooltip_text("Flip the board");
+    m_flip_button.signal_clicked().connect(sigc::mem_fun(*this, &AnalyzeTab::on_flip_clicked));
+    m_button_pane.set_halign(Gtk::Align::START);
+    m_button_pane.append(m_flip_button);
+
     m_input_region.set_size_request(300, 100);
+    m_input_region.append(m_button_pane);
     m_input_region.append(m_fen_box);
     m_input_region.append(m_fen_status);
     m_input_region.append(m_pgn_label);
@@ -315,6 +324,10 @@ void AnalyzeTab::stop_engine() {
     m_engine_card.set_running(false);
     m_engine_card.set_status("Engine off");
     m_eval_status.set_text("Engine off. Start it to evaluate this position.");
+}
+
+void AnalyzeTab::on_flip_clicked() {
+    m_board_analyze.flip_board();
 }
 
 void AnalyzeTab::on_load_fen() {
