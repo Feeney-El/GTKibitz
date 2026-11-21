@@ -26,7 +26,8 @@ public:
     bool set_fen(const std::string& fen);
     std::string get_fen() const { return m_fen; }
 
-    bool play_move(const std::string& uci_move); // Call this when the engine plays
+    // `animate` false places the pieces at once: a drag has already carried the piece to the square.
+    bool play_move(const std::string& uci_move, bool animate = true); // Call this when the engine plays
     void flip_board();
     bool is_flipped() const { return m_is_flipped; }
     void clear_selection();
@@ -67,7 +68,7 @@ private:
     void board_layout(int width, int height, double& offset_x, double& offset_y, double& scaled) const;
     bool square_at(double x, double y, int& row, int& col) const;
     void select_square(int row, int col);
-    bool play_selected_to(int row, int col);
+    bool play_selected_to(int row, int col, bool animate = true);
     std::string show_prom_alert();
     bool on_animate();
     bool on_eval_animate();

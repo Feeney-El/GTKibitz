@@ -46,6 +46,8 @@ Analyze tab embed it, and every move — a human click or an engine reply — re
     `CastlingMode::Chess960`, which this app does not use.
   - King and rook slide in parallel and their paths cross near the f/d file, which is unavoidable; the
     king is drawn last so it passes on top.
+  A move made by dragging is the exception: the piece is already under the pointer, so it is placed at once
+  (`play_move(uci, false)`).
 - **A piece is never drawn twice mid-animation.** The static pass skips every animated destination
   square and the overlay pass draws those pieces at their interpolated positions; at progress 1.0 the
   overlay is dropped and the final state renders cleanly (so a promoted piece appears without flicker).

@@ -221,7 +221,7 @@ void ChessboardWidget::clear_selection() {
     m_valid_destinations.clear();
 }
 
-bool ChessboardWidget::play_move(const std::string& uci_move) {
+bool ChessboardWidget::play_move(const std::string& uci_move, bool animate) {
     // Cancel any ongoing animation
     if (m_anim_connection) {
         m_anim_connection.disconnect();
@@ -255,7 +255,7 @@ bool ChessboardWidget::play_move(const std::string& uci_move) {
         clear_selection();
 
         // Start the animation: the moving piece, plus the rook when castling
-        if (moving_piece.length() == 2) {
+        if (animate && moving_piece.length() == 2) {
             std::string to_sq = uci_move.substr(2, 2);
             auto [to_row, to_col] = algebraic_to_logical(to_sq);
             if (from_row >= 0 && from_row < 8 && from_col >= 0 && from_col < 8 &&
@@ -421,7 +421,7 @@ void ChessboardWidget::select_square(int row, int col) {
 
 // Plays the selected piece to (row, col) when that is one of its legal destinations. Returns false,
 // leaving the selection alone, when it is not.
-bool ChessboardWidget::play_selected_to(int log_row, int log_col) {
+bool ChessboardWidget::play_selected_to(int log_row, int log_col, bool animate) {
     if (m_select_row < 0 || m_select_col < 0) return false;
 
     std::string from_sq = logical_to_algebraic(m_select_row, m_select_col);
@@ -451,7 +451,7 @@ bool ChessboardWidget::play_selected_to(int log_row, int log_col) {
         uci_move += prom;
     }
 
-    if (play_move(uci_move)) {
+    if (play_move(uci_move, animate)) {
         // Emit signal to parent tab (PlayTab or AnalyzeTab)
         m_signal_move_played.emit(uci_move);
     }
@@ -542,7 +542,7 @@ void ChessboardWidget::on_drag_end(double offset_x, double offset_y) {
         clear_selection();
     } else if (row == from_row && col == from_col) {
         // Dropped where it started: it stays selected, ready for a click.
-    } else if (!play_selected_to(row, col)) {
+    } else if (!play_selected_to(row, col, false)) {
         clear_selection();
     }
     queue_draw();
