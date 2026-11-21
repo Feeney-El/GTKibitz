@@ -4,6 +4,7 @@
 #include "chess_logic_rs.h" // Rust FFI bindings
 
 #include <cairomm/surface.h>
+#include <gtkmm/gesturedrag.h>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -23,6 +24,8 @@
 namespace {
 constexpr double kEvalBarWidth = 14.0;
 constexpr double kEvalBarGap = 8.0;
+// Pointer travel, in pixels, before a press counts as a drag rather than a click.
+constexpr double kDragThreshold = 4.0;
 // Room above and below the bar for its label, reserved only while the bar is shown.
 constexpr double kEvalLabelHeight = 18.0;
 
@@ -63,12 +66,12 @@ ChessboardWidget::ChessboardWidget() {
     // 4. Setup Draw Callback
     set_draw_func(sigc::mem_fun(*this, &ChessboardWidget::on_draw));
 
-    // 5. Setup Mouse Click Gesture
-    auto click_gesture = Gtk::GestureClick::create();
-    click_gesture->signal_pressed().connect(
-        sigc::mem_fun(*this, &ChessboardWidget::on_mouse_clicked)
-    );
-    add_controller(click_gesture);
+    // 5. Setup Mouse Gesture: a press that moves is a drag, anything else is a click.
+    auto drag_gesture = Gtk::GestureDrag::create();
+    drag_gesture->signal_drag_begin().connect(sigc::mem_fun(*this, &ChessboardWidget::on_drag_begin));
+    drag_gesture->signal_drag_update().connect(sigc::mem_fun(*this, &ChessboardWidget::on_drag_update));
+    drag_gesture->signal_drag_end().connect(sigc::mem_fun(*this, &ChessboardWidget::on_drag_end));
+    add_controller(drag_gesture);
 }
 
 ChessboardWidget::~ChessboardWidget() {
@@ -391,84 +394,155 @@ std::string ChessboardWidget::show_prom_alert() {
     return chosen;
 }
 
-void ChessboardWidget::on_mouse_clicked(int /* n_press */, double x, double y) {
-    if (!m_board_surface || !m_input_enabled) return;
-    
-    int width  = get_width();
-    int height = get_height();
-
+bool ChessboardWidget::square_at(double x, double y, int& row, int& col) const {
+    if (!m_board_surface) return false;
     double top_left_x = 0.0;
     double top_left_y = 0.0;
     double scaled     = 0.0;
-    board_layout(width, height, top_left_x, top_left_y, scaled);
-    double sq_len     = (m_board_surface->get_width() * scaled) / 8.0;
-    
-    int v_col = static_cast<int>(std::floor((x - top_left_x) / sq_len));
-    int v_row = static_cast<int>(std::floor((y - top_left_y) / sq_len));
-    
-    // 1. Off-board click
-    if (v_col < 0 || v_col > 7 || v_row < 0 || v_row > 7) {
+    board_layout(get_width(), get_height(), top_left_x, top_left_y, scaled);
+    const double sq_len = (m_board_surface->get_width() * scaled) / 8.0;
+    if (sq_len <= 0.0) return false;
+
+    const int v_col = static_cast<int>(std::floor((x - top_left_x) / sq_len));
+    const int v_row = static_cast<int>(std::floor((y - top_left_y) / sq_len));
+    if (v_col < 0 || v_col > 7 || v_row < 0 || v_row > 7) return false;
+
+    auto [log_row, log_col] = visual_to_logical(v_row, v_col);
+    row = log_row;
+    col = log_col;
+    return true;
+}
+
+void ChessboardWidget::select_square(int row, int col) {
+    m_select_row = row;
+    m_select_col = col;
+    m_valid_destinations = get_valid_moves(m_fen, logical_to_algebraic(row, col));
+}
+
+// Plays the selected piece to (row, col) when that is one of its legal destinations. Returns false,
+// leaving the selection alone, when it is not.
+bool ChessboardWidget::play_selected_to(int log_row, int log_col) {
+    if (m_select_row < 0 || m_select_col < 0) return false;
+
+    std::string from_sq = logical_to_algebraic(m_select_row, m_select_col);
+    std::string to_sq   = logical_to_algebraic(log_row, log_col);
+    std::string piece   = m_board_state[m_select_row][m_select_col];
+
+    bool is_legal = false;
+    bool needs_prom = false;
+    for (const auto& dest : m_valid_destinations) {
+        if (dest.substr(0, 2) == to_sq) {
+            is_legal = true;
+            if (dest.length() > 2) needs_prom = true;
+            break;
+        }
+    }
+    if (!is_legal) return false;
+
+    std::string uci_move = from_sq + to_sq;
+    bool is_pawn = (piece.size() == 2 && (piece[1] == 'P' || piece[1] == 'p'));
+    if (is_pawn && needs_prom) {
+        std::string prom = show_prom_alert();
+        if (prom.empty()) {
+            clear_selection();
+            queue_draw();
+            return true;
+        }
+        uci_move += prom;
+    }
+
+    if (play_move(uci_move)) {
+        // Emit signal to parent tab (PlayTab or AnalyzeTab)
+        m_signal_move_played.emit(uci_move);
+    }
+    return true;
+}
+
+void ChessboardWidget::on_mouse_clicked(int /* n_press */, double x, double y) {
+    if (!m_board_surface || !m_input_enabled) return;
+
+    int log_row = -1;
+    int log_col = -1;
+    if (!square_at(x, y, log_row, log_col)) {
         clear_selection();
         queue_draw();
         return;
     }
-    
-    auto [log_row, log_col] = visual_to_logical(v_row, v_col);
-    
-    // 2. Clicked same square -> deselect
+
+    // Clicked the selected square -> deselect
     if (m_select_row == log_row && m_select_col == log_col) {
         clear_selection();
         queue_draw();
         return;
     }
-    
-    // 3. Move attempt
-    if (m_select_row >= 0 && m_select_col >= 0) {
-        std::string from_sq = logical_to_algebraic(m_select_row, m_select_col);
-        std::string to_sq   = logical_to_algebraic(log_row, log_col);
-        std::string piece   = m_board_state[m_select_row][m_select_col];
-        
-        bool is_legal = false;
-        bool needs_prom = false;
-        
-        for (const auto& dest : m_valid_destinations) {
-            if (dest.substr(0, 2) == to_sq) {
-                is_legal = true;
-                if (dest.length() > 2) needs_prom = true;
-                break;
-            }
-        }
-        
-        if (is_legal) {
-            std::string uci_move = from_sq + to_sq;
-            bool is_pawn = (piece.size() == 2 && (piece[1] == 'P' || piece[1] == 'p'));
-            if (is_pawn && needs_prom) {
-                std::string prom = show_prom_alert();
-                if (prom.empty()) {
-                    clear_selection();
-                    queue_draw();
-                    return;
-                }
-                uci_move += prom;
-            }
-        
-            if (play_move(uci_move)) {
-                // Emit signal to parent tab (PlayTab or AnalyzeTab)
-                m_signal_move_played.emit(uci_move);
-            }
-            return;
-        }
 
-        // Not a destination: the clicked square may hold another piece, which is selected below.
-        clear_selection();
+    // A legal destination is played.
+    if (play_selected_to(log_row, log_col)) {
+        queue_draw();
+        return;
     }
-    
-    // 4. Select piece
+
+    // Not a destination: the clicked square may hold another piece, which is selected instead.
+    clear_selection();
     if (m_board_state[log_row][log_col] != "  " && !m_board_state[log_row][log_col].empty()) {
-        m_select_row = log_row;
-        m_select_col = log_col;
-        m_valid_destinations = get_valid_moves(m_fen, logical_to_algebraic(log_row, log_col));
-    } else {
+        select_square(log_row, log_col);
+    }
+    queue_draw();
+}
+
+void ChessboardWidget::on_drag_begin(double x, double y) {
+    m_press_x = x;
+    m_press_y = y;
+    m_press_row = -1;
+    m_press_col = -1;
+    m_dragging = false;
+    if (!m_board_surface || !m_input_enabled) return;
+
+    int row = -1;
+    int col = -1;
+    if (square_at(x, y, row, col) && m_board_state[row][col] != "  " && !m_board_state[row][col].empty()) {
+        m_press_row = row;
+        m_press_col = col;
+    }
+}
+
+void ChessboardWidget::on_drag_update(double offset_x, double offset_y) {
+    if (m_press_row < 0) return;
+    if (!m_dragging) {
+        if (std::hypot(offset_x, offset_y) < kDragThreshold) return;
+        m_dragging = true;
+        select_square(m_press_row, m_press_col);
+    }
+    m_drag_x = m_press_x + offset_x;
+    m_drag_y = m_press_y + offset_y;
+    queue_draw();
+}
+
+void ChessboardWidget::on_drag_end(double offset_x, double offset_y) {
+    if (!m_dragging) {
+        // No real movement: this is a click at the press point.
+        const double x = m_press_x;
+        const double y = m_press_y;
+        m_press_row = -1;
+        m_press_col = -1;
+        on_mouse_clicked(0, x, y);
+        return;
+    }
+
+    const int from_row = m_press_row;
+    const int from_col = m_press_col;
+    m_dragging = false;
+    m_press_row = -1;
+    m_press_col = -1;
+
+    int row = -1;
+    int col = -1;
+    if (!square_at(m_press_x + offset_x, m_press_y + offset_y, row, col)) {
+        // Dropped off the board: the piece goes back and the selection ends.
+        clear_selection();
+    } else if (row == from_row && col == from_col) {
+        // Dropped where it started: it stays selected, ready for a click.
+    } else if (!play_selected_to(row, col)) {
         clear_selection();
     }
     queue_draw();
@@ -645,6 +719,7 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
             }
 
             auto [lr, lc] = visual_to_logical(vr, vc);
+            if (m_dragging && lr == m_select_row && lc == m_select_col) continue;
             std::string code = m_board_state[lr][lc];
             if (code.empty()) continue;
             
@@ -689,6 +764,22 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
         }
     }
     
+    // 6b. The piece being dragged follows the pointer, centred on it.
+    if (m_dragging && m_select_row >= 0) {
+        auto piece = m_pieces.find(m_board_state[m_select_row][m_select_col]);
+        if (piece != m_pieces.end() && piece->second) {
+            auto surface = piece->second;
+            const double px = (m_drag_x - offset_x) / scaled;
+            const double py = (m_drag_y - offset_y) / scaled;
+            cr->save();
+            cr->translate(px - sq_w / 2.0, py - sq_h / 2.0);
+            cr->scale(sq_w / surface->get_width(), sq_h / surface->get_height());
+            cr->set_source(surface, 0, 0);
+            cr->paint();
+            cr->restore();
+        }
+    }
+
     // 7. Best-move arrow, drawn over the pieces from the origin square to the destination.
     if (m_arrow_move.length() >= 4) {
         auto [fr, fc] = algebraic_to_logical(m_arrow_move.substr(0, 2));

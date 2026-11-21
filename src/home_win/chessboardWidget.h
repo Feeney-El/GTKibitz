@@ -56,11 +56,18 @@ protected:
     // Drawing & interaction overrides
     void on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height);
     void on_mouse_clicked(int n_press, double x, double y);
+    // Drag a piece to a square. A press that does not move is a click (on_mouse_clicked).
+    void on_drag_begin(double x, double y);
+    void on_drag_update(double offset_x, double offset_y);
+    void on_drag_end(double offset_x, double offset_y);
 
 private:
     void load_pieces();
     void update_board_from_fen();
     void board_layout(int width, int height, double& offset_x, double& offset_y, double& scaled) const;
+    bool square_at(double x, double y, int& row, int& col) const;
+    void select_square(int row, int col);
+    bool play_selected_to(int row, int col);
     std::string show_prom_alert();
     bool on_animate();
     bool on_eval_animate();
@@ -80,6 +87,15 @@ private:
     int m_select_col = -1;
     std::vector<std::string> m_valid_destinations;
     std::vector<std::string> m_uci_move_list;
+
+    // Drag state: the square a drag started from, the pointer, and whether the piece is moving.
+    int m_press_row = -1;
+    int m_press_col = -1;
+    double m_press_x = 0.0;
+    double m_press_y = 0.0;
+    bool m_dragging = false;
+    double m_drag_x = 0.0;
+    double m_drag_y = 0.0;
 
     std::string m_arrow_move;
 

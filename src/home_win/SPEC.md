@@ -68,6 +68,12 @@ Analyze tab embed it, and every move — a human click or an engine reply — re
   destination plays the move. A click on any other square clears the selection and selects the clicked
   piece, if the square holds one, so switching to another piece takes one click. A click on an empty
   square or the selected square only clears the selection.
+- **A drag moves a piece, and a press that does not move is a click.** Pressing a piece and moving
+  the pointer past 4 px selects it and lifts it under the pointer; the piece is drawn centred on the
+  pointer, and its origin square is empty. Releasing on a legal destination plays the move (promotion
+  asks as a click does). Releasing on the origin keeps the piece selected. Releasing anywhere else, or
+  off the board, cancels. One gesture (`Gtk::GestureDrag`) handles both, so a click is recognised at
+  release rather than at press.
 
 ## Evaluation bar
 
