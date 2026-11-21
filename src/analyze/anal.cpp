@@ -1,5 +1,6 @@
 #include "anal.h"
 #include "chess_logic_rs.h"
+#include "src/engines/engine_probe.h"
 #include <gtk/gtk.h>
 
 #include <algorithm>
@@ -11,13 +12,30 @@ namespace {
 
 constexpr int kMateCp = 1000;
 
-#if defined(_WIN32)
-const char* const kEvalEnginePath = "C:/Users/wangt/Documents/engine/Raphael-4.2.0-Windows-avx2.exe";
-#elif defined(__APPLE__)
-const char* const kEvalEnginePath = "/Users/tao/Documents/Patricia-5/engine/patricia";
-#else
-const char* const kEvalEnginePath = "/home/wt/Documents/patricia-v3/patricia_v3";
-#endif
+// Numbered SAN for the moves from `start_fen`: "1. e4 e5 2. Nf3", or "1... e5" when Black moves
+// first from the loaded position.
+std::string format_movetext(const std::string& start_fen, const std::vector<std::string>& sans) {
+    std::istringstream in(start_fen);
+    std::string board, side, castling, en_passant, halfmove;
+    int number = 1;
+    in >> board >> side >> castling >> en_passant >> halfmove >> number;
+    bool white_moves = side != "b";
+
+    std::string text;
+    for (size_t i = 0; i < sans.size(); ++i) {
+        if (!text.empty()) text += ' ';
+        if (white_moves) {
+            text += std::to_string(number) + ". " + sans[i];
+        } else if (i == 0) {
+            text += std::to_string(number) + "... " + sans[i];
+        } else {
+            text += sans[i];
+        }
+        if (!white_moves) ++number;
+        white_moves = !white_moves;
+    }
+    return text;
+}
 
 std::string trimmed(const Glib::ustring& text) {
     std::string s = text.raw();
@@ -150,18 +168,43 @@ AnalyzeTab::AnalyzeTab() {
     m_input_region.append(m_pgn_scrolled);
     m_input_region.append(m_pgn_button);
 
+    m_moves_title.set_markup("<b>Moves</b>");
+    m_moves_title.set_xalign(0.0);
+    m_moves_label.set_xalign(0.0);
+    m_moves_label.set_yalign(0.0);
+    m_moves_label.set_wrap(true);
+    m_moves_label.set_wrap_mode(Pango::WrapMode::WORD_CHAR);
+    m_moves_label.set_selectable(true);
+    m_moves_label.set_margin(6);
+    m_moves_scrolled.set_child(m_moves_label);
+    m_moves_scrolled.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
+    m_moves_scrolled.set_size_request(-1, 120);
+    m_input_region.append(m_moves_title);
+    m_input_region.append(m_moves_scrolled);
+
+    // Engine selection pane on top; the evaluation status and curve in their own pane below.
+    m_engine_card.signal_toggle_requested().connect(sigc::mem_fun(*this, &AnalyzeTab::on_engine_toggled));
+    m_engine_card.signal_engine_changed().connect(sigc::mem_fun(*this, &AnalyzeTab::on_engine_choice_changed));
+    m_engine_card.set_status("Engine off");
+    m_engine_region.append(m_engine_card);
+
     m_plot_region.set_size_request(260, 100);
-    m_plot_region.append(m_engine_card);
     m_plot_region.append(m_eval_status);
     m_plot_region.append(m_eval_plot);
 
-    m_engine_card.signal_toggle_requested().connect(sigc::mem_fun(*this, &AnalyzeTab::on_engine_toggled));
-    m_engine_card.set_status("Engine off");
+    m_right_split.set_start_child(m_engine_region);
+    m_right_split.set_resize_start_child(false);
+    m_right_split.set_shrink_start_child(false);
+    m_right_split.set_end_child(m_plot_region);
+    m_right_split.set_resize_end_child(true);
+    m_right_split.set_shrink_end_child(false);
+    m_right_split.set_wide_handle(true);
+    m_right_split.set_position(170);
 
     m_inner_pane.set_start_child(m_input_region);
     m_inner_pane.set_resize_start_child(false);
     m_inner_pane.set_shrink_start_child(false);
-    m_inner_pane.set_end_child(m_plot_region);
+    m_inner_pane.set_end_child(m_right_split);
     m_inner_pane.set_resize_end_child(true);
     m_inner_pane.set_shrink_end_child(false);
     m_inner_pane.set_wide_handle(true);
@@ -192,6 +235,12 @@ AnalyzeTab::AnalyzeTab() {
     m_eval_dispatcher.connect(sigc::mem_fun(*this, &AnalyzeTab::on_evaluation_finished));
 
     m_eval_status.set_text("Start the engine to evaluate this position.");
+
+    refresh_engine_choices();
+    AppConfig::instance().signal_engines_changed().connect(sigc::mem_fun(*this, &AnalyzeTab::refresh_engine_choices));
+    m_moves_start_fen = m_board_analyze.get_fen();
+    m_moves_last_fen = m_moves_start_fen;
+    update_move_list();
 }
 
 AnalyzeTab::~AnalyzeTab() {
@@ -208,9 +257,20 @@ void AnalyzeTab::on_engine_toggled() {
 }
 
 void AnalyzeTab::start_engine() {
-    m_eval_engine = chess_engine_launch(kEvalEnginePath);
+    const std::string name = m_engine_card.selected_engine_name();
+    const auto& engines = AppConfig::instance().engines();
+    const auto chosen = std::find_if(engines.begin(), engines.end(),
+                                     [&name](const EngineEntry& e) { return e.name == name; });
+    if (chosen == engines.end()) {
+        m_eval_status.set_text("Add an engine in Setup first.");
+        m_engine_card.set_status("No engine");
+        return;
+    }
+
+    m_eval_entry = *chosen;
+    m_eval_engine = chess_engine_launch(m_eval_entry.path.c_str());
     if (!m_eval_engine) {
-        m_eval_status.set_text(std::string("No evaluation engine found at ") + kEvalEnginePath);
+        m_eval_status.set_text("No engine found at " + m_eval_entry.path);
         m_engine_card.set_status("Engine not found");
         return;
     }
@@ -220,7 +280,6 @@ void AnalyzeTab::start_engine() {
         m_eval_has_request = false;
         m_eval_has_result = false;
     }
-    chess_engine_send(m_eval_engine, "uci");
     m_eval_thread = std::thread(&AnalyzeTab::eval_worker, this);
     m_engine_card.set_running(true);
     m_engine_card.set_status("Starting…");
@@ -272,6 +331,10 @@ void AnalyzeTab::on_load_fen() {
         show_fen_status("Position loaded.", true);
         m_ply = 0;
         m_eval_plot.clear();
+        m_moves_start_fen = fen;
+        m_moves_last_fen = fen;
+        m_moves_san.clear();
+        update_move_list();
         request_evaluation();
     } else {
         show_fen_status("Not a legal FEN — the board is unchanged.", false);
@@ -284,9 +347,44 @@ void AnalyzeTab::show_fen_status(const std::string& message, bool ok) {
                             Glib::Markup::escape_text(message).raw() + "</span>");
 }
 
-void AnalyzeTab::on_board_move_played(const std::string& /* uci_move */) {
+void AnalyzeTab::on_board_move_played(const std::string& uci_move) {
+    char san[64];
+    const bool rendered = san_from_fen_and_uci(m_moves_last_fen.c_str(), uci_move.c_str(), san, sizeof san) == 0;
+    m_moves_san.push_back(rendered ? std::string(san) : uci_move);
+    m_moves_last_fen = m_board_analyze.get_fen();
+    update_move_list();
+
     ++m_ply;
     request_evaluation();
+}
+
+void AnalyzeTab::update_move_list() {
+    const std::string text = format_movetext(m_moves_start_fen, m_moves_san);
+    m_moves_label.set_text(text.empty() ? "No moves yet." : text);
+}
+
+// Refills the selector from Setup. A refresh changes the selection without the user, so its signal
+// is ignored, and a running engine that was removed from Setup is stopped.
+void AnalyzeTab::refresh_engine_choices() {
+    std::vector<std::string> names;
+    for (const auto& engine : AppConfig::instance().engines()) names.push_back(engine.name);
+
+    m_refreshing_engines = true;
+    m_engine_card.set_engine_names(names);
+    m_refreshing_engines = false;
+
+    if (m_eval_engine && std::find(names.begin(), names.end(), m_eval_entry.name) == names.end()) {
+        stop_engine();
+    }
+}
+
+// The user picked another engine: a running analysis restarts on it, and a stopped one starts on
+// it the next time Start is pressed.
+void AnalyzeTab::on_engine_choice_changed() {
+    if (m_refreshing_engines || !m_eval_engine) return;
+    if (m_engine_card.selected_engine_name() == m_eval_entry.name) return;
+    stop_engine();
+    start_engine();
 }
 
 // Replaces the position being analysed. A search already running is stopped, and the worker
@@ -309,6 +407,19 @@ void AnalyzeTab::request_evaluation() {
 // Analysis runs until the position changes, like an analysis board on a web site: the engine
 // searches deeper and deeper, and every info line refines the score shown.
 void AnalyzeTab::eval_worker() {
+    chess_engine_send(m_eval_engine, "uci");
+    char* uci_reply = chess_engine_read_all_until(m_eval_engine, "uciok");
+    const EngineProbe probe = parse_uci_reply(uci_reply ? uci_reply : "");
+    if (uci_reply) chess_engine_free_string(uci_reply);
+    auto declared = [&probe](const std::string& option) {
+        return std::find(probe.options.begin(), probe.options.end(), option) != probe.options.end();
+    };
+    for (const auto& [name, value] : m_eval_entry.options) {
+        if (declared(name)) {
+            chess_engine_send(m_eval_engine, ("setoption name " + name + " value " + value).c_str());
+        }
+    }
+
     chess_engine_send(m_eval_engine, "isready");
     chess_engine_free_string(chess_engine_read_until(m_eval_engine, "readyok"));
 

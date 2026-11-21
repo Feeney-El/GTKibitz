@@ -12,7 +12,9 @@ The Analyze tab (`src/analyze/anal.{h,cpp}`) is the workspace for examining a po
 playing a game. It shows a board you can move pieces on, beside a pane where a position can be loaded
 by pasting a **FEN**, or a game pasted as **PGN** into a text area. It also shows the board's
 evaluation: a bar beside the board, a best-move arrow on the board, and a centipawn curve. The engine
-is started and stopped from an engine card. Reading that PGN and variations are not built yet.
+is chosen from the imported engines in Setup and started and stopped from the engine card. The move
+list of the game on the board is shown under the PGN box. Reading a pasted PGN and variations are not
+built yet.
 
 ## Boundary
 
@@ -30,11 +32,12 @@ is started and stopped from an engine card. Reading that PGN and variations are 
 
 ## Evaluation
 
-- **Engine.** On macOS, `~/Documents/Patricia-5/engine/patricia` at full strength (`UCI_LimitStrength`
-  left at its default). Other platforms reuse the Play tab's paths. The engine is off when the tab
-  opens and runs only while the engine card says *Stop engine*: the card's button starts it, and it
-  stops it again. A missing binary is reported on the status line and the card, and the board and plot
-  keep working without it.
+- **Engine.** One of the imported engines in `config.json`, chosen from the engine card's dropdown (the
+  engines are added in Setup; see `setup-tab`). Its `options` are sent after the `uci` handshake, but only
+  the ones the engine declares. The engine is off when the tab opens and runs only while the card says
+  *Stop engine*: the card's button starts it, and it stops it again. A missing binary is reported on the
+  status line and the card, and the board and plot keep working without it. Switching the engine while
+  it runs restarts the analysis on the new one.
 - **Search.** `go infinite`: analysis runs until the position changes, like the analysis boards on
   lichess and chess.com. The engine searches deeper and deeper, and each `info` line with a depth and a
   score refines the bar, the status line and the plot's current point. Stopping and starting are the
@@ -74,8 +77,13 @@ is started and stopped from an engine card. Reading that PGN and variations are 
 - **Three panes: board | inputs | plot.** The outer horizontal `Gtk::Paned` holds the board (resize
   yes, shrink no) and an inner horizontal `Gtk::Paned` (resize no, shrink no). The inner split holds the
   FEN and PGN inputs on the left, starting at 380 px and at least 300 px wide, so a 56-character FEN stays
-  readable, and the engine card with the evaluation status and plot on the right, at least 260 px. The
-  outer splitter starts at 460 so the board keeps the larger share.
+  readable. The right side is a vertical split: the engine selection pane (the engine card) on top, and
+  the evaluation status and plot in their own pane below. The outer splitter starts at 460 so the board
+  keeps the larger share.
+- **Move list.** The moves played on the board, in SAN, numbered from the loaded FEN ("1. e4 e5 2. Nf3",
+  or "1... e5" when Black moves first). The SAN comes from the logic library (`san_from_fen_and_uci`), with
+  the FEN from before each move. It sits under the PGN paste box, is read-only, and is reset when a FEN
+  loads.
   - *Rejected:* putting the engine card under the board or above the inputs. The card's score and the
     curve it draws belong together, and the inputs pane stays input-only.
 - **The engine card is a `Gtk::Frame` with a status line and a Start/Stop button** (`EngineCard`,
@@ -103,7 +111,8 @@ is started and stopped from an engine card. Reading that PGN and variations are 
 
 ## Known limitations
 
-- **PGN does nothing yet**: pasted text is stored and displayed only.
+- **Pasted PGN does nothing yet**: pasted text is stored and displayed only. The move list shows the
+  moves played on the board, not the pasted text.
 - A position can only be reached by pasting a FEN or by playing moves from the start — there is no
   import from the Play tab's game, no move list and no undo, so a misclick or a bad paste can only be
   corrected by loading another FEN.
@@ -112,4 +121,4 @@ is started and stopped from an engine card. Reading that PGN and variations are 
 - Depth gains slow down quickly, so the bar settles in the first few seconds and moves only a little
   after that. A new position waits for the engine to acknowledge `stop`, which is near-instant under
   `go infinite`.
-- The Windows and Linux evaluator paths are the Play tab's engines and are not verified for this tab.
+- The Windows and Linux seeded engines in `config.json` are not verified for this tab.

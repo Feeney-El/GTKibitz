@@ -1,8 +1,11 @@
 #include <gtkmm.h>
 #include <gdk/gdkkeysyms.h>
+#include <csignal>
 // Include your custom tab headers
 #include "src/home_win/cb.h"
 #include "src/analyze/anal.h"
+#include "src/config/app_config.h"
+#include "src/setup/setup_tab.h"
 
 class MyWindow : public Gtk::Window {
 public:
@@ -19,6 +22,7 @@ public:
         // Append the custom class components directly as tabs!
         m_notebook.append_page(m_home_page, "Play");
         m_notebook.append_page(m_analyze_page, "Analyze");
+        m_notebook.append_page(m_setup_page, "Setup");
         set_child(m_notebook);
     }
 
@@ -38,9 +42,16 @@ protected:
     // Instantiating your custom components
     ChessboardTab m_home_page;
     AnalyzeTab m_analyze_page;
+    SetupTab m_setup_page;
 };
 
 int main(int argc, char* argv[]) {
+    // Writing to an engine that has exited must fail with an error, not end the app.
+    std::signal(SIGPIPE, SIG_IGN);
+
+    // Read config.json before any tab is built: the tabs list the engines it holds.
+    AppConfig::instance().load();
+
     auto app = Gtk::Application::create("org.gtkmm.modular");
     return app->make_window_and_run<MyWindow>(argc, argv);
 }

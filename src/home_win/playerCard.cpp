@@ -150,6 +150,16 @@ void PlayerCard::build_identity_row() {
 }
 
 void PlayerCard::build_engine_page() {
+    m_engine_names = Gtk::StringList::create({});
+    m_engine_choice.set_model(m_engine_names);
+    m_engine_choice.set_hexpand(true);
+    m_engine_choice.set_tooltip_text("Engine that plays this side, from Setup");
+    m_engine_choice.property_selected().signal_changed().connect(
+        [this]() { m_signal_engine_changed.emit(); });
+    m_engine_choice_row.append(*make_field_label("Engine"));
+    m_engine_choice_row.append(m_engine_choice);
+    m_engine_page.append(m_engine_choice_row);
+
     // Strength
     m_elo_row.append(*make_field_label("Strength"));
 
@@ -341,6 +351,28 @@ int PlayerCard::initial_minutes() const {
 
 int PlayerCard::increment_seconds() const {
     return m_increment.get_value_as_int();
+}
+
+void PlayerCard::set_engine_names(const std::vector<std::string>& names) {
+    const std::string keep = selected_engine_name();
+    m_engine_names->splice(0, m_engine_names->get_n_items(), {});
+    for (const auto& name : names) m_engine_names->append(name);
+
+    guint index = 0;
+    for (guint i = 0; i < names.size(); ++i) {
+        if (names[i] == keep) index = i;
+    }
+    if (!names.empty()) m_engine_choice.set_selected(index);
+}
+
+std::string PlayerCard::selected_engine_name() const {
+    const guint index = m_engine_choice.get_selected();
+    if (index == GTK_INVALID_LIST_POSITION || index >= m_engine_names->get_n_items()) return "";
+    return m_engine_names->get_string(index);
+}
+
+sigc::signal<void()> PlayerCard::signal_engine_changed() {
+    return m_signal_engine_changed;
 }
 
 sigc::signal<void()> PlayerCard::signal_type_changed() {

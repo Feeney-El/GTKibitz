@@ -57,19 +57,23 @@ Both colours use it, so their panels are identical by construction.
 - **Setup locks at the start of the clocks.** Once they run, the cards' setup is disabled, so the
   time control cannot change mid-game. The Play tab has no new-game control, so the lock lasts
   for the session.
-- **The engine still reads one depth and one engine.** A single engine handle serves both colours, and
-  the search depth comes from the Black card regardless of which colour the engine plays.
+- **Each engine side has its own engine, chosen from Setup.** The engine page of each card has a
+  dropdown of the engines in `config.json` (see `setup-tab`). Each engine side launches its own process
+  on its first move and keeps it. Changing a side's choice releases that side's process; a search that
+  is already running keeps its engine until it reports `bestmove`. The side's Depth goes into the engine's
+  `go` template, and its Elo, threads and hash are sent only when the engine declares them in its `uci`
+  reply, so Lc0 is never sent `UCI_Elo`.
+  - *Rejected:* one dropdown for the whole tab. Two engines can play each other only when each side has
+    its own choice.
 
 ## Known limitations
 
-- **Some setup values are not wired to anything yet.** Elo, threads and hash are held in the cards and
-  displayed. Only depth is sent to the engine, from the Black card. Nothing sends setoption for
-  Elo/threads/hash. The clocks do run, but the engine is not given the clock values, so its search
-  stays depth-limited.
-- **On macOS the strength controls are display-only**: the engine is Lc0 running the Maia 1100
-  weights, whose strength is baked into the weights file, and the tab sends `go nodes 1` there, so
-  depth is ignored too.
-- Engine launch paths are hard-coded per platform, and a failed launch is only reported on stderr —
-  the cards cannot show that no engine is available.
+- **The clocks are not given to the engine.** The clocks run, but the engine's search stays
+  depth-limited.
+- **Maia 1100 (Lc0) ignores the strength controls.** Its strength comes from the weights file and its
+  `go nodes 1` template, and Lc0 declares no `UCI_Elo`, so the Elo and Depth values do not change its
+  moves.
+- **A failed launch is reported on the Play tab's status line** ("Could not start …"), and the side
+  waits until a choice is made or the engine is fixed in Setup.
 - The move-history column is a fixed 50-row grid of blank labels; it fills as moves are played but
   cannot scroll back through a loaded game.

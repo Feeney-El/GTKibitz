@@ -94,6 +94,10 @@ impl ChessEngine {
         }
     }
 
+    pub fn kill(&self) {
+        let _ = self.process.lock().unwrap().kill();
+    }
+
     pub fn read_line(&self) -> std::io::Result<String> {
         let lines = self.lines.lock().unwrap();
         lines.recv().map_err(|_| {
@@ -286,6 +290,13 @@ pub extern "C" fn chess_engine_terminate(engine: *mut ChessEngine) -> c_int {
         Err(_) => -1,
     }
 
+}
+
+#[no_mangle]
+pub extern "C" fn chess_engine_kill(engine: *mut ChessEngine) {
+    if !engine.is_null() {
+        unsafe { (*engine).kill() };
+    }
 }
 
 #[no_mangle]

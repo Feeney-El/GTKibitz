@@ -1,4 +1,7 @@
 #include "cb.h"
+#include "src/engines/engine_probe.h"
+
+#include <algorithm>
 #include <iostream>
 #include <sstream>
 #include <chrono>
@@ -152,7 +155,10 @@ ChessboardTab::ChessboardTab()
     m_clock_timer = Glib::signal_timeout().connect(
         sigc::mem_fun(*this, &ChessboardTab::tick_clocks), kClockTickMs);
 
-    start_engine();
+    m_white_card.signal_engine_changed().connect([this]() { on_engine_choice_changed(true); });
+    m_black_card.signal_engine_changed().connect([this]() { on_engine_choice_changed(false); });
+    AppConfig::instance().signal_engines_changed().connect(sigc::mem_fun(*this, &ChessboardTab::refresh_engine_choices));
+    refresh_engine_choices();
     sync_player_types();
 }
 
@@ -286,63 +292,109 @@ void ChessboardTab::sync_player_types() {
     std::cout << "Sync: WhiteEng=" << white_is_engine << " BlackEng=" << black_is_engine << std::endl;
 }
 
-void ChessboardTab::start_engine() {
-    #ifdef _WIN32
-    const char* path = "C:/Users/wangt/Documents/engine/Raphael-4.2.0-Windows-avx2.exe";
-    #elif defined(__APPLE__)
-    // Maia 1100 is not a standalone binary: it is Lc0 running the Maia 1100
-    // weights (maia-1100.pb.gz, next to the lc0 binary in the same folder).
-    const char* path = "/Users/tao/Documents/lc0/build/release/lc0";
-    #else
-    const char* path = "/home/wt/Documents/patricia-v3/patricia_v3";
-    #endif
-    
-    m_engine = chess_engine_launch(path);
-    if (m_engine) {
-        chess_engine_send(m_engine, "uci");
-        #if defined(__APPLE__)
-        // Lc0 has no UCI_LimitStrength/UCI_Elo (it errors "Unknown option" on
-        // them): Maia 1100's strength is baked into the weights file itself.
-        chess_engine_send(m_engine, "setoption name WeightsFile value /Users/tao/Documents/lc0/build/release/maia-1100.pb.gz");
-        #else
-        chess_engine_send(m_engine, "setoption name UCI_LimitStrength value true");
-        chess_engine_send(m_engine, "setoption name UCI_Elo value 601");
-        #endif
-        chess_engine_send(m_engine, "ucinewgame");
-        chess_engine_send(m_engine, "isready");
-    } else {
-        std::cerr << "Failed to launch chess engine at: " << path << std::endl;
-    }
+void ChessboardTab::refresh_engine_choices() {
+    std::vector<std::string> names;
+    for (const auto& engine : AppConfig::instance().engines()) names.push_back(engine.name);
+    m_white_card.set_engine_names(names);
+    m_black_card.set_engine_names(names);
 }
 
-void ChessboardTab::run_engine_calculation() {
-    if (!m_engine) return;
-    
+void ChessboardTab::on_engine_choice_changed(bool white) {
+    // A running search keeps its engine; the next move of that side picks up the new choice.
+    if (m_engine_thread.joinable()) return;
+    const int side = white ? 0 : 1;
+    const auto engine = selected_engine(white);
+    if (!engine || engine->name != m_side_engine_name[side]) release_side_engine(side);
+}
+
+std::optional<EngineEntry> ChessboardTab::selected_engine(bool white) const {
+    const std::string name = (white ? m_white_card : m_black_card).selected_engine_name();
+    for (const auto& engine : AppConfig::instance().engines()) {
+        if (engine.name == name) return engine;
+    }
+    return std::nullopt;
+}
+
+void ChessboardTab::release_side_engine(int side) {
+    if (!m_side_engine[side]) return;
+    chess_engine_terminate(m_side_engine[side]);
+    chess_engine_destroy(m_side_engine[side]);
+    m_side_engine[side] = nullptr;
+    m_side_engine_name[side].clear();
+}
+
+// Returns the side's engine, launching it on first use. The uci reply says which of the options
+// this engine accepts, so an option it does not declare (Lc0 has no UCI_Elo) is never sent.
+ChessEngine* ChessboardTab::ensure_side_engine(int side, const PlaySettings& setup) {
+    if (m_side_engine[side] && m_side_engine_name[side] == setup.entry.name) return m_side_engine[side];
+    release_side_engine(side);
+
+    ChessEngine* engine = chess_engine_launch(setup.entry.path.c_str());
+    if (!engine) return nullptr;
+
+    chess_engine_send(engine, "uci");
+    char* raw = chess_engine_read_all_until(engine, "uciok");
+    const EngineProbe probe = parse_uci_reply(raw ? raw : "");
+    if (raw) chess_engine_free_string(raw);
+    if (!probe.ok) {
+        chess_engine_terminate(engine);
+        chess_engine_destroy(engine);
+        return nullptr;
+    }
+
+    auto declared = [&probe](const std::string& option) {
+        return std::find(probe.options.begin(), probe.options.end(), option) != probe.options.end();
+    };
+    auto set_option = [&](const std::string& name, const std::string& value) {
+        if (declared(name)) {
+            chess_engine_send(engine, ("setoption name " + name + " value " + value).c_str());
+        }
+    };
+    for (const auto& [name, value] : setup.entry.options) set_option(name, value);
+    set_option("UCI_LimitStrength", "true");
+    set_option("UCI_Elo", std::to_string(setup.elo));
+    set_option("Threads", std::to_string(setup.threads));
+    set_option("Hash", std::to_string(setup.hash_mb));
+
+    chess_engine_send(engine, "ucinewgame");
+    chess_engine_send(engine, "isready");
+    char* ready = chess_engine_read_until(engine, "readyok");
+    if (ready) chess_engine_free_string(ready);
+
+    m_side_engine[side] = engine;
+    m_side_engine_name[side] = setup.entry.name;
+    return engine;
+}
+
+void ChessboardTab::run_engine_calculation(bool white, PlaySettings setup) {
+    ChessEngine* engine = ensure_side_engine(white ? 0 : 1, setup);
+    if (!engine) {
+        {
+            std::lock_guard<std::mutex> lock(m_engine_mutex);
+            m_engine_error = "Could not start " + setup.entry.name + ". Check its path in Setup.";
+        }
+        m_engine_dispatcher.emit();
+        return;
+    }
+
     std::string pos_cmd = "position fen " + m_board.get_fen();
-    chess_engine_send(m_engine, pos_cmd.c_str());
-    
-    #if defined(__APPLE__)
-    // Maia predicts human moves from its policy network: searching deeper
-    // makes Lc0 stronger than 1100 (and slow: "go depth 15" takes 25s+).
-    // A single node returns the raw policy move, i.e. the 1100-level move.
-    // The Depth spin box therefore has no effect on macOS for now.
-    std::string go_cmd = "go nodes 1";
-    #else
-    // Deferred wiring: the engine still reads the black card's search depth,
-    // exactly as it read the old black spin box. Per-side engine options are the
-    // follow-up described in src/home_win/PLAY_TAB_SPEC.md.
-    int depth = m_black_card.depth();
-    std::string go_cmd = "go depth " + std::to_string(depth);
-    #endif
-    chess_engine_send(m_engine, go_cmd.c_str());
-    
-    char* raw_move = chess_engine_read_until(m_engine, "bestmove");
+    chess_engine_send(engine, pos_cmd.c_str());
+
+    // The engine's own search command from Setup; {depth} takes the side's Depth value.
+    std::string go_cmd = setup.entry.go.empty() ? "go depth {depth}" : setup.entry.go;
+    const std::string depth_token = "{depth}";
+    if (auto at = go_cmd.find(depth_token); at != std::string::npos) {
+        go_cmd.replace(at, depth_token.size(), std::to_string(setup.depth));
+    }
+    chess_engine_send(engine, go_cmd.c_str());
+
+    char* raw_move = chess_engine_read_until(engine, "bestmove");
     if (raw_move) {
         std::lock_guard<std::mutex> lock(m_engine_mutex);
         m_engine_best_move = extract_move_from_bestmove(raw_move);
         chess_engine_free_string(raw_move);
     }
-    
+
     m_engine_dispatcher.emit();
 }
 
@@ -352,9 +404,17 @@ void ChessboardTab::on_engine_calculation_finished() {
     }
     
     std::string move_to_play;
+    std::string error;
     {
         std::lock_guard<std::mutex> lock(m_engine_mutex);
         move_to_play = m_engine_best_move;
+        error = m_engine_error;
+        m_engine_error.clear();
+    }
+    if (!error.empty()) {
+        m_game_status.set_text(error);
+        m_game_status.set_visible(true);
+        return;
     }
     
     // The engine's move is discarded if its side ran out of time while it was thinking.
@@ -377,7 +437,23 @@ void ChessboardTab::trigger_engine_move() {
     if (m_engine_thread.joinable()) {
         m_engine_thread.join();
     }
-    m_engine_thread = std::thread(&ChessboardTab::run_engine_calculation, this);
+
+    const bool white = is_white_turn();
+    const auto entry = selected_engine(white);
+    if (!entry) {
+        m_game_status.set_text("Choose an engine for this side. Engines are added in Setup.");
+        m_game_status.set_visible(true);
+        return;
+    }
+
+    const PlayerCard& card = white ? m_white_card : m_black_card;
+    PlaySettings setup;
+    setup.entry = *entry;
+    setup.elo = card.elo();
+    setup.threads = card.threads();
+    setup.hash_mb = card.hash_mb();
+    setup.depth = card.depth();
+    m_engine_thread = std::thread(&ChessboardTab::run_engine_calculation, this, white, setup);
 }
 
 std::string ChessboardTab::extract_move_from_bestmove(const char* bestmove_line) {
@@ -396,9 +472,6 @@ ChessboardTab::~ChessboardTab() {
     if (m_engine_thread.joinable()) {
         m_engine_thread.join();
     }
-    if (m_engine) {
-        chess_engine_terminate(m_engine);
-        chess_engine_destroy(m_engine);
-        m_engine = nullptr;
-    }
+    release_side_engine(0);
+    release_side_engine(1);
 }

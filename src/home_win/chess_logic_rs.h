@@ -35,6 +35,7 @@ char* chess_engine_read_all_until(struct ChessEngine* engine, const char* prefix
 char* chess_engine_read_line(struct ChessEngine* engine);
 int chess_engine_terminate(struct ChessEngine* engine);
 void chess_engine_destroy(struct ChessEngine* engine);
+void chess_engine_kill(struct ChessEngine* engine);
 void chess_engine_free_string(char* s);
 
 

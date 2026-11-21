@@ -2,6 +2,7 @@
 #include "src/home_win/chessboardWidget.h"
 #include "src/home_win/engine_card.h"
 #include "src/home_win/eval_plot_widget.h"
+#include "src/config/app_config.h"
 #include <gtkmm.h>
 #include <gtkmm/paned.h>
 
@@ -9,6 +10,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 
 struct ChessEngine;
@@ -41,6 +43,9 @@ protected:
     void stream_search(const std::string& fen, int ply);
     void on_evaluation_finished();
     void on_engine_toggled();
+    void on_engine_choice_changed();
+    void refresh_engine_choices();
+    void update_move_list();
     void start_engine();
     void stop_engine();
 
@@ -51,12 +56,26 @@ protected:
 
     ChessboardWidget m_board_analyze;
     Gtk::Paned m_analyze_pane{Gtk::Orientation::HORIZONTAL};
-    // Right of the board: an inner split with the position inputs on the left and the engine
-    // card, evaluation status and plot on the right.
+    // Right of the board: an inner split with the position inputs on the left, and on the right a
+    // vertical split: the engine selection pane above, the evaluation status and plot below.
     Gtk::Paned m_inner_pane{Gtk::Orientation::HORIZONTAL};
     Gtk::Box m_input_region{Gtk::Orientation::VERTICAL, 6};
+    Gtk::Paned m_right_split{Gtk::Orientation::VERTICAL};
+    Gtk::Box m_engine_region{Gtk::Orientation::VERTICAL, 6};
     Gtk::Box m_plot_region{Gtk::Orientation::VERTICAL, 6};
     EngineCard m_engine_card;
+
+    // Move list under the PGN box: SAN for each move since the loaded position.
+    Gtk::Label m_moves_title;
+    Gtk::Label m_moves_label;
+    Gtk::ScrolledWindow m_moves_scrolled;
+    std::string m_moves_start_fen;
+    std::string m_moves_last_fen;
+    std::vector<std::string> m_moves_san;
+
+    // The engine that is running, and the flag that ignores selection changes made by a refresh.
+    EngineEntry m_eval_entry;
+    bool m_refreshing_engines = false;
 
     // FEN input
     Gtk::Box m_fen_box{Gtk::Orientation::HORIZONTAL, 6};

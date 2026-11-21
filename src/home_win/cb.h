@@ -18,6 +18,20 @@
 #include <vector>
 
 #include "chessboardWidget.h"
+#include "src/config/app_config.h"
+
+#include <optional>
+
+struct ChessEngine;
+
+// Everything one engine move needs: the engine from Setup, and the side's card settings.
+struct PlaySettings {
+    EngineEntry entry;
+    int elo = 1100;
+    int threads = 1;
+    int hash_mb = 128;
+    int depth = 15;
+};
 #include "chess_logic_rs.h"
 #include "moveTable.h"
 #include "playerCard.h"
@@ -45,9 +59,13 @@ private:
     void end_game_if_over();
     
     // Engine Callbacks & Worker
-    void start_engine();
+    void refresh_engine_choices();
+    void on_engine_choice_changed(bool white);
+    std::optional<EngineEntry> selected_engine(bool white) const;
+    ChessEngine* ensure_side_engine(int side, const PlaySettings& setup);
+    void release_side_engine(int side);
     void trigger_engine_move();
-    void run_engine_calculation();
+    void run_engine_calculation(bool white, PlaySettings setup);
     void on_engine_calculation_finished();
     std::string extract_move_from_bestmove(const char* bestmove_line);
     
@@ -96,8 +114,13 @@ private:
     
     std::thread m_engine_thread;
     
-    decltype(chess_engine_launch(nullptr)) m_engine = nullptr; 
+    // One engine process per engine side (0 = White, 1 = Black), started on its first move.
+    // Only the engine thread touches them, and only one engine thread runs at a time.
+    ChessEngine* m_side_engine[2] = {nullptr, nullptr};
+    std::string m_side_engine_name[2];
+
     std::mutex m_engine_mutex;
     std::string m_engine_best_move;
+    std::string m_engine_error;
     Glib::Dispatcher m_engine_dispatcher;
 };

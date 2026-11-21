@@ -37,6 +37,12 @@ public:
     std::string player_name() const;
 
     // Engine page
+    // The engines the card can choose from, by name. The selection is kept by name when the
+    // list changes, and falls back to the first engine when the chosen one is gone.
+    void set_engine_names(const std::vector<std::string>& names);
+    std::string selected_engine_name() const;
+    sigc::signal<void()> signal_engine_changed();
+
     int elo() const;
     int depth() const;
     int threads() const;
@@ -80,6 +86,10 @@ private:
 
     // Engine page
     Gtk::Box m_engine_page{Gtk::Orientation::VERTICAL, 6};
+    Gtk::Box m_engine_choice_row{Gtk::Orientation::HORIZONTAL, 8};
+    Gtk::DropDown m_engine_choice;
+    Glib::RefPtr<Gtk::StringList> m_engine_names;
+    sigc::signal<void()> m_signal_engine_changed;
     Gtk::Box m_elo_row{Gtk::Orientation::HORIZONTAL, 8};
     Gtk::Label m_elo_label;
     Gtk::Scale m_elo{Gtk::Orientation::HORIZONTAL};
