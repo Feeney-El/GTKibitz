@@ -61,11 +61,12 @@ private:
     // Engine Callbacks & Worker
     void refresh_engine_choices();
     void on_engine_choice_changed(bool white);
+    void on_engine_settings_changed(bool white);
     std::optional<EngineEntry> selected_engine(bool white) const;
     ChessEngine* ensure_side_engine(int side, const PlaySettings& setup);
     void release_side_engine(int side);
     void trigger_engine_move();
-    void run_engine_calculation(bool white, PlaySettings setup);
+    void run_engine_calculation(bool white, PlaySettings setup, unsigned long generation);
     void on_engine_calculation_finished();
     std::string extract_move_from_bestmove(const char* bestmove_line);
     
@@ -122,5 +123,14 @@ private:
     std::mutex m_engine_mutex;
     std::string m_engine_best_move;
     std::string m_engine_error;
+
+    // A search that is superseded (depth/threads/hash changed, engine changed, or the
+    // side stopped being an engine) is cancelled with "stop" and its bestmove is
+    // discarded. The generation counter identifies which search produced a result.
+    unsigned long m_engine_generation = 0;
+    unsigned long m_engine_result_generation = 0;
+    bool m_engine_search_white = true;
+    bool m_engine_cancel_sent = false;
+
     Glib::Dispatcher m_engine_dispatcher;
 };

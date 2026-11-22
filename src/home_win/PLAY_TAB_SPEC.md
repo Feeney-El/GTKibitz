@@ -54,15 +54,18 @@ Both colours use it, so their panels are identical by construction.
   engine has no clock. The clocks start once both sides have moved, and then the side to move runs
   its clock. A time-out ends the game: the board stops accepting moves, and the engine's move is
   discarded if its side ran out first.
-- **Setup locks at the start of the clocks.** Once they run, the cards' setup is disabled, so the
-  time control cannot change mid-game. The Play tab has no new-game control, so the lock lasts
-  for the session.
+- **The player type and time control lock when the clocks start.** The cards' identity row and
+  Human page are disabled once the clocks run, so the time control cannot change mid-game. An
+  engine's search settings (engine choice, depth, threads, hash, Elo) stay editable: changing them
+  cancels a search that is already running, discards its `bestmove`, and restarts with the new
+  values, so a depth change takes effect immediately instead of waiting for a slow search to end.
 - **Each engine side has its own engine, chosen from Setup.** The engine page of each card has a
   dropdown of the engines in `config.json` (see `setup-tab`). Each engine side launches its own process
-  on its first move and keeps it. Changing a side's choice releases that side's process; a search that
-  is already running keeps its engine until it reports `bestmove`. The side's Depth goes into the engine's
-  `go` template, and its Elo, threads and hash are sent only when the engine declares them in its `uci`
-  reply, so Lc0 is never sent `UCI_Elo`.
+  on its first move and keeps it. Changing a side's engine or search settings while it is thinking
+  cancels that search (UCI `stop`), throws away the partial `bestmove`, and starts a fresh search
+  with the new engine/settings. The side's Depth goes into the engine's `go` template, and its Elo,
+  threads and hash are sent only when the engine declares them in its `uci` reply, so Lc0 is never
+  sent `UCI_Elo`.
   - *Rejected:* one dropdown for the whole tab. Two engines can play each other only when each side has
     its own choice.
 
@@ -73,6 +76,9 @@ Both colours use it, so their panels are identical by construction.
 - **Maia 1100 (Lc0) ignores the strength controls.** Its strength comes from the weights file and its
   `go nodes 1` template, and Lc0 declares no `UCI_Elo`, so the Elo and Depth values do not change its
   moves.
+- **CPU Lc0 is slow at high depth.** Lc0 does accept `go depth N`, but on a CPU backend depth 15 can
+  take minutes while depth 2 finishes in a fraction of a second. The Depth control is passed through
+  verbatim; lower it before starting an engine move if the search feels stuck.
 - **A failed launch is reported on the Play tab's status line** ("Could not start …"), and the side
   waits until a choice is made or the engine is fixed in Setup.
 - The move-history column is a fixed 50-row grid of blank labels; it fills as moves are played but

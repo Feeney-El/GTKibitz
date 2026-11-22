@@ -167,7 +167,10 @@ void PlayerCard::build_engine_page() {
     m_elo.set_draw_value(false);
     m_elo.set_hexpand(true);
     m_elo.set_valign(Gtk::Align::CENTER);
-    m_elo.signal_value_changed().connect([this]() { update_summary(); });
+    m_elo.signal_value_changed().connect([this]() {
+        update_summary();
+        m_signal_search_settings_changed.emit();
+    });
 
     m_elo_label.set_text("Elo 1100");
     m_elo_label.set_width_chars(9);
@@ -202,9 +205,18 @@ void PlayerCard::build_engine_page() {
     m_search_row.append(m_hash);
     m_search_row.set_valign(Gtk::Align::CENTER);
 
-    m_depth.signal_value_changed().connect([this]() { update_summary(); });
-    m_threads.signal_value_changed().connect([this]() { update_summary(); });
-    m_hash.signal_value_changed().connect([this]() { update_summary(); });
+    m_depth.signal_value_changed().connect([this]() {
+        update_summary();
+        m_signal_search_settings_changed.emit();
+    });
+    m_threads.signal_value_changed().connect([this]() {
+        update_summary();
+        m_signal_search_settings_changed.emit();
+    });
+    m_hash.signal_value_changed().connect([this]() {
+        update_summary();
+        m_signal_search_settings_changed.emit();
+    });
 
     m_engine_page.append(m_elo_row);
     m_engine_page.append(m_search_row);
@@ -318,7 +330,11 @@ void PlayerCard::update_summary() {
 }
 
 void PlayerCard::set_locked(bool locked) {
-    m_body.set_sensitive(!locked);
+    // The player type and time control are fixed once the clocks run. An engine's
+    // search settings stay editable: changing depth/threads/hash mid-game is useful,
+    // and ChessboardTab restarts a search that is already running when they change.
+    m_identity_row.set_sensitive(!locked);
+    m_human_page.set_sensitive(!locked);
 }
 
 bool PlayerCard::is_engine() const {
@@ -373,6 +389,10 @@ std::string PlayerCard::selected_engine_name() const {
 
 sigc::signal<void()> PlayerCard::signal_engine_changed() {
     return m_signal_engine_changed;
+}
+
+sigc::signal<void()> PlayerCard::signal_search_settings_changed() {
+    return m_signal_search_settings_changed;
 }
 
 sigc::signal<void()> PlayerCard::signal_type_changed() {

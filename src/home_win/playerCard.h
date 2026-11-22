@@ -48,6 +48,10 @@ public:
     int threads() const;
     int hash_mb() const;
 
+    // Emitted when a value that affects the engine's search changes: depth, threads,
+    // hash or Elo. ChessboardTab uses it to restart a search that is already running.
+    sigc::signal<void()> signal_search_settings_changed();
+
     // Human page
     int initial_minutes() const;
     int increment_seconds() const;
@@ -108,4 +112,5 @@ private:
     Gtk::SpinButton m_increment;
 
     sigc::signal<void()> m_signal_type_changed;
+    sigc::signal<void()> m_signal_search_settings_changed;
 };

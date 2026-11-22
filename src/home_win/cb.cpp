@@ -157,6 +157,8 @@ ChessboardTab::ChessboardTab()
 
     m_white_card.signal_engine_changed().connect([this]() { on_engine_choice_changed(true); });
     m_black_card.signal_engine_changed().connect([this]() { on_engine_choice_changed(false); });
+    m_white_card.signal_search_settings_changed().connect([this]() { on_engine_settings_changed(true); });
+    m_black_card.signal_search_settings_changed().connect([this]() { on_engine_settings_changed(false); });
     AppConfig::instance().signal_engines_changed().connect(sigc::mem_fun(*this, &ChessboardTab::refresh_engine_choices));
     refresh_engine_choices();
     sync_player_types();
@@ -280,7 +282,21 @@ void ChessboardTab::end_game_if_over() {
 void ChessboardTab::sync_player_types() {
     white_is_engine = m_white_card.is_engine();
     black_is_engine = m_black_card.is_engine();
-    
+
+    // If the side that is thinking just stopped being an engine, stop its search and
+    // throw away the result; otherwise an engine move would land on a human's turn.
+    if (m_engine_thread.joinable()) {
+        const bool search_side_is_engine = m_engine_search_white ? white_is_engine : black_is_engine;
+        if (!search_side_is_engine) {
+            ++m_engine_generation;
+            ChessEngine* engine = m_side_engine[m_engine_search_white ? 0 : 1];
+            if (!m_engine_cancel_sent && engine) {
+                chess_engine_send(engine, "stop");
+                m_engine_cancel_sent = true;
+            }
+        }
+    }
+
     bool white_to_move = is_white_turn();
     if ((white_to_move && white_is_engine) || (!white_to_move && black_is_engine)) {
         if (!m_engine_thread.joinable()) {
@@ -300,11 +316,46 @@ void ChessboardTab::refresh_engine_choices() {
 }
 
 void ChessboardTab::on_engine_choice_changed(bool white) {
-    // A running search keeps its engine; the next move of that side picks up the new choice.
-    if (m_engine_thread.joinable()) return;
     const int side = white ? 0 : 1;
+
+    // If this side is already thinking, stop the search. Its bestmove is discarded by
+    // the generation check, and the completion handler starts a fresh search with the
+    // newly chosen engine.
+    if (m_engine_thread.joinable()) {
+        if (is_white_turn() == white && m_engine_search_white == white) {
+            ++m_engine_generation;
+            if (!m_engine_cancel_sent && m_side_engine[side]) {
+                chess_engine_send(m_side_engine[side], "stop");
+                m_engine_cancel_sent = true;
+            }
+        }
+        return;
+    }
+
     const auto engine = selected_engine(white);
     if (!engine || engine->name != m_side_engine_name[side]) release_side_engine(side);
+}
+
+void ChessboardTab::on_engine_settings_changed(bool white) {
+    const bool side_is_engine = white ? white_is_engine : black_is_engine;
+    if (!side_is_engine) return;
+
+    // The new depth/threads/hash applies when that side next moves. If it is already
+    // thinking, cancel the old search so the settings take effect now instead of after
+    // a potentially very long Lc0 search.
+    if (is_white_turn() != white) return;
+
+    const int side = white ? 0 : 1;
+    if (m_engine_thread.joinable()) {
+        ++m_engine_generation;
+        if (!m_engine_cancel_sent && m_side_engine[side]) {
+            chess_engine_send(m_side_engine[side], "stop");
+            m_engine_cancel_sent = true;
+        }
+        return;
+    }
+
+    trigger_engine_move();
 }
 
 std::optional<EngineEntry> ChessboardTab::selected_engine(bool white) const {
@@ -366,12 +417,13 @@ ChessEngine* ChessboardTab::ensure_side_engine(int side, const PlaySettings& set
     return engine;
 }
 
-void ChessboardTab::run_engine_calculation(bool white, PlaySettings setup) {
+void ChessboardTab::run_engine_calculation(bool white, PlaySettings setup, unsigned long generation) {
     ChessEngine* engine = ensure_side_engine(white ? 0 : 1, setup);
     if (!engine) {
         {
             std::lock_guard<std::mutex> lock(m_engine_mutex);
             m_engine_error = "Could not start " + setup.entry.name + ". Check its path in Setup.";
+            m_engine_result_generation = generation;
         }
         m_engine_dispatcher.emit();
         return;
@@ -386,13 +438,17 @@ void ChessboardTab::run_engine_calculation(bool white, PlaySettings setup) {
     if (auto at = go_cmd.find(depth_token); at != std::string::npos) {
         go_cmd.replace(at, depth_token.size(), std::to_string(setup.depth));
     }
+    std::cout << "Engine " << setup.entry.name << ": " << go_cmd << std::endl;
     chess_engine_send(engine, go_cmd.c_str());
 
     char* raw_move = chess_engine_read_until(engine, "bestmove");
-    if (raw_move) {
+    {
         std::lock_guard<std::mutex> lock(m_engine_mutex);
-        m_engine_best_move = extract_move_from_bestmove(raw_move);
-        chess_engine_free_string(raw_move);
+        if (raw_move) {
+            m_engine_best_move = extract_move_from_bestmove(raw_move);
+            chess_engine_free_string(raw_move);
+        }
+        m_engine_result_generation = generation;
     }
 
     m_engine_dispatcher.emit();
@@ -402,21 +458,37 @@ void ChessboardTab::on_engine_calculation_finished() {
     if (m_engine_thread.joinable()) {
         m_engine_thread.join();
     }
-    
+
     std::string move_to_play;
     std::string error;
+    unsigned long result_generation = 0;
+    const bool search_white = m_engine_search_white;
     {
         std::lock_guard<std::mutex> lock(m_engine_mutex);
         move_to_play = m_engine_best_move;
         error = m_engine_error;
+        result_generation = m_engine_result_generation;
+        m_engine_best_move.clear();
         m_engine_error.clear();
     }
+
+    // A stopped search, an engine/type change, or a result that arrived after the
+    // position changed is not allowed to play. If the side still wants to move,
+    // restart with the settings the cards hold now.
+    const bool superseded = (result_generation != m_engine_generation);
+    const bool side_is_engine = search_white ? white_is_engine : black_is_engine;
+    const bool still_its_turn = (is_white_turn() == search_white);
+    if (superseded || !side_is_engine || !still_its_turn) {
+        if (side_is_engine && still_its_turn) trigger_engine_move();
+        return;
+    }
+
     if (!error.empty()) {
         m_game_status.set_text(error);
         m_game_status.set_visible(true);
         return;
     }
-    
+
     // The engine's move is discarded if its side ran out of time while it was thinking.
     if (!move_to_play.empty() && !m_clock.over()) {
         // Execute the engine move on the board widget
@@ -453,7 +525,20 @@ void ChessboardTab::trigger_engine_move() {
     setup.threads = card.threads();
     setup.hash_mb = card.hash_mb();
     setup.depth = card.depth();
-    m_engine_thread = std::thread(&ChessboardTab::run_engine_calculation, this, white, setup);
+
+    // A new search starts a new generation. Any bestmove still in flight from an older
+    // search has a different generation and is discarded in on_engine_calculation_finished.
+    m_engine_search_white = white;
+    m_engine_cancel_sent = false;
+    const unsigned long generation = ++m_engine_generation;
+    {
+        std::lock_guard<std::mutex> lock(m_engine_mutex);
+        m_engine_best_move.clear();
+        m_engine_error.clear();
+        m_engine_result_generation = 0;
+    }
+
+    m_engine_thread = std::thread(&ChessboardTab::run_engine_calculation, this, white, setup, generation);
 }
 
 std::string ChessboardTab::extract_move_from_bestmove(const char* bestmove_line) {
