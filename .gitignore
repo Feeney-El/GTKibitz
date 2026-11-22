@@ -11,3 +11,4 @@ src/logic/piece_location/location_lib/Cargo.lock
 # Machine-specific engine paths; created by the app.
 config.json
 config.json.tmp
+src/logic/engine_communicate/target/.rustc_info.json
