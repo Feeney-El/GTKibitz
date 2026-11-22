@@ -191,13 +191,12 @@ AnalyzeTab::AnalyzeTab() {
     m_input_region.append(m_moves_title);
     m_input_region.append(m_moves_scrolled);
 
-    // One card per engine in the top half; this region scrolls and can be enlarged by the user.
+    // One card per engine in the top pane. The pane is as tall as its cards, but never more than
+    // 70% of the right side; past that the list scrolls. The plot gets the rest (see sync_right_split).
     m_engine_list.set_margin(6);
     m_engine_scrolled.set_child(m_engine_list);
     m_engine_scrolled.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
-    // Tall enough to show a couple of whole cards; the list scrolls when there are more.
-    m_engine_scrolled.set_size_request(-1, 260);
-    m_engine_region.set_vexpand(true);
+    m_engine_scrolled.set_propagate_natural_height(true);
     m_engine_region.append(m_engine_scrolled);
 
     m_plot_region.set_size_request(260, 100);
@@ -205,13 +204,18 @@ AnalyzeTab::AnalyzeTab() {
     m_plot_region.append(m_eval_plot);
 
     m_right_split.set_start_child(m_engine_region);
-    m_right_split.set_resize_start_child(true);
+    m_right_split.set_resize_start_child(false);
     m_right_split.set_shrink_start_child(false);
     m_right_split.set_end_child(m_plot_region);
     m_right_split.set_resize_end_child(true);
     m_right_split.set_shrink_end_child(false);
     m_right_split.set_wide_handle(true);
-    m_right_split.set_position(400);
+    // GtkPaned has no size-policy setting, so the split is re-synced every frame; it only moves
+    // the handle when the window height or the cards' natural height changes, so a drag holds.
+    m_right_split.add_tick_callback([this](const Glib::RefPtr<Gdk::FrameClock>&) {
+        sync_right_split();
+        return true;
+    });
 
     m_inner_pane.set_start_child(m_input_region);
     m_inner_pane.set_resize_start_child(false);
@@ -265,6 +269,18 @@ EngineRun* AnalyzeTab::find_run(const std::string& name) {
         if (run->name == name) return run.get();
     }
     return nullptr;
+}
+
+// Right side: the engine cards take their natural height up to 70% of the pane, and the plot takes
+// the rest. Recomputed only when the pane height or the cards' natural height changes.
+void AnalyzeTab::sync_right_split() {
+    const int height = m_right_split.get_height();
+    if (height <= 0) return;
+    const int cards_natural = m_engine_region.measure(Gtk::Orientation::VERTICAL).sizes.natural;
+    if (height == m_split_height && cards_natural == m_split_cards_natural) return;
+    m_split_height = height;
+    m_split_cards_natural = cards_natural;
+    m_right_split.set_position(std::min(cards_natural, height * 7 / 10));
 }
 
 // ---------------------------------------------------------------------------

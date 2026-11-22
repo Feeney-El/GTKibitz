@@ -84,8 +84,10 @@ built yet.
 - **Three panes: board | inputs | plot.** The outer horizontal `Gtk::Paned` holds the board (resize
   yes, shrink no) and an inner horizontal `Gtk::Paned` (resize no, shrink no). The inner split holds the
   FEN and PGN inputs on the left, starting at 380 px and at least 300 px wide, so a 56-character FEN stays
-  readable. The right side is a vertical split: the engine selection pane (the engine card) on top, and
-  the evaluation status and plot in their own pane below. The outer splitter starts at 460 so the board
+  readable. The right side is a vertical split with two panes only: the engine cards on top and the
+  evaluation status and plot below. The top pane is as tall as its cards, but at most 70% of the right
+  side; past that the cards scroll. The plot takes the rest (about 30% or more), so no empty space sits
+  under the cards. The outer splitter starts at 460 so the board
   keeps the larger share.
 - **Move list.** The moves played on the board, in SAN, numbered from the loaded FEN ("1. e4 e5 2. Nf3",
   or "1... e5" when Black moves first). The SAN comes from the logic library (`san_from_fen_and_uci`), with

@@ -79,6 +79,10 @@ protected:
     void on_evaluation_finished();
     void on_engine_toggled(const std::string& name);
     void on_flip_clicked();
+    void sync_right_split();
+    // Inputs of the last sync_right_split(): pane height and cards' natural height.
+    int m_split_height = -1;
+    int m_split_cards_natural = -1;
     void on_engine_color_changed(const std::string& name, const std::string& color);
     void on_engine_colors_changed();
     void refresh_engine_cards();
