@@ -69,6 +69,13 @@ Both colours use it, so their panels are identical by construction.
   - *Rejected:* one dropdown for the whole tab. Two engines can play each other only when each side has
     its own choice.
 
+- **The game ends when the side to move has no legal move.** The Play tab asks the logic library for the
+  legal moves after every move. If there are none, a move carrying `#` (the SAN from `san_from_fen_and_uci`)
+  is a checkmate for the side that moved; otherwise it is a stalemate. The board locks, the clocks stop, and
+  the engine is not asked for a move again. An engine that answers with a move the board rejects (such as
+  the null move `a1a1` that engines print when they have no move) is reported on the status line, not
+  retried.
+
 ## Known limitations
 
 - **The clocks are not given to the engine.** The clocks run, but the engine's search stays

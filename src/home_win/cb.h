@@ -57,6 +57,7 @@ private:
     void update_clock_labels();
     void update_clock_layout();
     void end_game_if_over();
+    void check_game_end(Side mover, const std::string& last_san);
     
     // Engine Callbacks & Worker
     void refresh_engine_choices();
@@ -83,6 +84,8 @@ private:
     GameClock m_clock;
     bool m_clock_enabled = false;
     bool m_game_over_shown = false;
+    // Checkmate or stalemate: no legal move for the side to move. Nothing is played after it.
+    bool m_game_finished = false;
     Gtk::Box m_board_column{Gtk::Orientation::VERTICAL, 4};
     Gtk::Label m_black_clock;
     Gtk::Label m_white_clock;

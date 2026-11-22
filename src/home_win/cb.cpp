@@ -198,9 +198,28 @@ void ChessboardTab::record_move(const std::string& uci_move) {
                                             san, sizeof(san));
     // A move that cannot be rendered still gets a row, as UCI: a silently missing
     // row would corrupt the scorebook.
-    m_moves.append_move(rc == 0 ? std::string(san) : uci_move);
+    const std::string san_text = rc == 0 ? std::string(san) : uci_move;
+    m_moves.append_move(san_text);
 
     m_history_fen = m_board.get_fen();
+    check_game_end(mover, san_text);
+}
+
+// A position with no legal move ends the game. The move that gave it is checkmate when its SAN
+// carries '#', and a stalemate otherwise.
+void ChessboardTab::check_game_end(Side mover, const std::string& last_san) {
+    if (m_game_finished) return;
+
+    std::vector<char> legal(4096, 0);
+    if (generate_valid_move(m_history_fen.c_str(), legal.data(), legal.size()) != 0) return;
+    if (legal[0] != '\0') return;
+
+    m_game_finished = true;
+    m_board.set_input_enabled(false);
+    m_game_status.set_text(!last_san.empty() && last_san.back() == '#'
+        ? std::string(mover == Side::White ? "Checkmate. White wins." : "Checkmate. Black wins.")
+        : std::string("Stalemate. Draw."));
+    m_game_status.set_visible(true);
 }
 
 bool ChessboardTab::is_white_turn() const {
@@ -235,6 +254,7 @@ void ChessboardTab::sync_clock_settings() {
 
 bool ChessboardTab::tick_clocks() {
     if (uci_move_list.empty()) sync_clock_settings();
+    if (m_game_finished) return true;
     m_clock.tick(now_ms());
     end_game_if_over();
     update_clock_labels();
@@ -490,7 +510,7 @@ void ChessboardTab::on_engine_calculation_finished() {
     }
 
     // The engine's move is discarded if its side ran out of time while it was thinking.
-    if (!move_to_play.empty() && !m_clock.over()) {
+    if (!move_to_play.empty() && !m_clock.over() && !m_game_finished) {
         // Execute the engine move on the board widget
         if (m_board.play_move(move_to_play)) {
             record_move(move_to_play);
@@ -500,12 +520,15 @@ void ChessboardTab::on_engine_calculation_finished() {
             if ((white_to_move && white_is_engine) || (!white_to_move && black_is_engine)) {
                 trigger_engine_move();
             }
+        } else {
+            m_game_status.set_text("The engine returned a move that is not legal here: " + move_to_play);
+            m_game_status.set_visible(true);
         }
     }
 }
 
 void ChessboardTab::trigger_engine_move() {
-    if (m_clock.over()) return;
+    if (m_clock.over() || m_game_finished) return;
     if (m_engine_thread.joinable()) {
         m_engine_thread.join();
     }
