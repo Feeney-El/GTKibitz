@@ -1,14 +1,22 @@
 #include "engine_card.h"
 
-EngineCard::EngineCard() {
-    set_label("Engine");
+#include "color_utils.h"
+
+EngineCard::EngineCard(const std::string& engine_name, const std::string& color_hex)
+    : m_engine_name(engine_name) {
+    set_label(engine_name);
     set_child(m_body);
     m_body.set_margin(8);
 
-    m_engine_names = Gtk::StringList::create({});
-    m_engine_choice.set_model(m_engine_names);
-    m_engine_choice.set_tooltip_text("Engine that analyses the position, from Setup");
-    m_engine_choice.property_selected().signal_changed().connect([this]() { m_engine_changed(); });
+    m_color_label.set_xalign(0.0);
+    m_color_label.set_tooltip_text("Colour of this engine's best-move arrow on the board");
+    m_color_button.set_tooltip_text("Pick the arrow colour for " + engine_name);
+    m_color_connection = m_color_button.property_rgba().signal_changed().connect(
+        sigc::mem_fun(*this, &EngineCard::on_color_changed));
+    set_color(color_hex);
+
+    m_color_row.append(m_color_label);
+    m_color_row.append(m_color_button);
 
     m_status.set_xalign(0.0);
     m_status.set_wrap(true);
@@ -17,27 +25,19 @@ EngineCard::EngineCard() {
     m_button.set_halign(Gtk::Align::START);
     m_button.signal_clicked().connect(sigc::mem_fun(*this, &EngineCard::on_button_clicked));
 
-    m_body.append(m_engine_choice);
+    m_body.append(m_color_row);
     m_body.append(m_status);
     m_body.append(m_button);
 }
 
-void EngineCard::set_engine_names(const std::vector<std::string>& names) {
-    const std::string keep = selected_engine_name();
-    m_engine_names->splice(0, m_engine_names->get_n_items(), {});
-    for (const auto& name : names) m_engine_names->append(name);
-
-    guint index = 0;
-    for (guint i = 0; i < names.size(); ++i) {
-        if (names[i] == keep) index = i;
-    }
-    if (!names.empty()) m_engine_choice.set_selected(index);
+std::string EngineCard::color_hex() const {
+    return hex_from_rgba(m_color_button.get_rgba());
 }
 
-std::string EngineCard::selected_engine_name() const {
-    const guint index = m_engine_choice.get_selected();
-    if (index == GTK_INVALID_LIST_POSITION || index >= m_engine_names->get_n_items()) return "";
-    return m_engine_names->get_string(index);
+void EngineCard::set_color(const std::string& color_hex) {
+    m_color_connection.block();
+    m_color_button.set_rgba(rgba_from_hex(color_hex, Gdk::RGBA("#1A73E8")));
+    m_color_connection.unblock();
 }
 
 void EngineCard::set_running(bool running) {
@@ -48,6 +48,10 @@ void EngineCard::set_status(const std::string& text) {
     m_status.set_text(text);
 }
 
+void EngineCard::on_color_changed() {
+    m_color_changed(m_engine_name, color_hex());
+}
+
 void EngineCard::on_button_clicked() {
-    m_toggle_requested();
+    m_toggle_requested(m_engine_name);
 }

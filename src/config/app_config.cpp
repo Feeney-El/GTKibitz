@@ -2,6 +2,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -15,6 +17,20 @@ namespace {
 constexpr int kConfigVersion = 1;
 namespace fs = std::filesystem;
 using json = nlohmann::json;
+
+// Distinct, readable arrow colours for engines that have never had a colour picked. The list is
+// cycled for installs with more engines than colours.
+const char* const kPalette[] = {
+    "#1A73E8", // blue
+    "#E8710A", // orange
+    "#2E9E5B", // green
+    "#D93025", // red
+    "#9334E6", // purple
+    "#00897B", // teal
+    "#C2185B", // pink
+    "#5D4037", // brown
+};
+constexpr size_t kPaletteSize = sizeof(kPalette) / sizeof(kPalette[0]);
 }
 
 AppConfig& AppConfig::instance() {
@@ -27,17 +43,35 @@ AppConfig::AppConfig() : m_path(GTK_BOARD_CONFIG_PATH) {}
 void AppConfig::seed_defaults() {
     m_engines.clear();
 #if defined(_WIN32)
-    m_engines.push_back({"Raphael-4.2.0", "C:/Users/wangt/Documents/engine/Raphael-4.2.0-Windows-avx2.exe", {}, "go depth {depth}"});
+    m_engines.push_back({"Raphael-4.2.0", "C:/Users/wangt/Documents/engine/Raphael-4.2.0-Windows-avx2.exe", {}, "go depth {depth}", kPalette[0]});
 #elif defined(__APPLE__)
-    m_engines.push_back({"Patricia-5", "/Users/tao/Documents/Patricia-5/engine/patricia", {}, "go depth {depth}"});
+    m_engines.push_back({"Patricia-5", "/Users/tao/Documents/Patricia-5/engine/patricia", {}, "go depth {depth}", kPalette[0]});
     // Maia 1100 is Lc0 with the Maia weights; its strength is in the weights, and a single node
     // returns the raw policy move.
     m_engines.push_back({"Maia 1100 (Lc0)", "/Users/tao/Documents/lc0/build/release/lc0",
                          {{"WeightsFile", "/Users/tao/Documents/lc0/build/release/maia-1100.pb.gz"}},
-                         "go nodes 1"});
+                         "go nodes 1", kPalette[1]});
 #else
-    m_engines.push_back({"patricia_v3", "/home/wt/Documents/patricia-v3/patricia_v3", {}, "go depth {depth}"});
+    m_engines.push_back({"patricia_v3", "/home/wt/Documents/patricia-v3/patricia_v3", {}, "go depth {depth}", kPalette[0]});
 #endif
+}
+
+bool AppConfig::is_hex_color(const std::string& color) const {
+    if (color.size() != 7 || color[0] != '#') return false;
+    return std::all_of(color.begin() + 1, color.end(), [](unsigned char c) {
+        return std::isxdigit(c) != 0;
+    });
+}
+
+bool AppConfig::fill_missing_colors() {
+    bool changed = false;
+    for (size_t i = 0; i < m_engines.size(); ++i) {
+        if (!is_hex_color(m_engines[i].color)) {
+            m_engines[i].color = kPalette[i % kPaletteSize];
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 bool AppConfig::load() {
@@ -53,6 +87,8 @@ bool AppConfig::load() {
     std::ifstream in(m_path);
     std::stringstream buffer;
     buffer << in.rdbuf();
+    // Windows will not let us replace a file that is still open for reading.
+    in.close();
 
     try {
         const json root = json::parse(buffer.str());
@@ -69,6 +105,7 @@ bool AppConfig::load() {
                 }
             }
             if (item.contains("go")) entry.go = item["go"].get<std::string>();
+            if (item.contains("color")) entry.color = item["color"].get<std::string>();
             m_engines.push_back(entry);
         }
     } catch (const std::exception& e) {
@@ -77,6 +114,10 @@ bool AppConfig::load() {
         m_writable = false;
         return false;
     }
+
+    // Older config files have no colours. Fill them in and write them back once, so every engine
+    // has a persisted arrow colour without the user having to pick one first.
+    if (fill_missing_colors()) save();
     return true;
 }
 
@@ -85,7 +126,7 @@ bool AppConfig::save() {
 
     json engines = json::array();
     for (const auto& entry : m_engines) {
-        json item = {{"name", entry.name}, {"path", entry.path}, {"go", entry.go}};
+        json item = {{"name", entry.name}, {"path", entry.path}, {"go", entry.go}, {"color", entry.color}};
         item["options"] = json::object();
         for (const auto& [key, value] : entry.options) item["options"][key] = value;
         engines.push_back(item);
@@ -93,6 +134,7 @@ bool AppConfig::save() {
     const json root = {{"version", kConfigVersion}, {"engines", engines}};
 
     // Written to a temporary file and renamed, so a crash cannot leave a half-written config.
+    // On Windows rename() refuses to replace an existing file, so remove the old one first.
     const std::string temp = m_path + ".tmp";
     {
         std::ofstream out(temp);
@@ -103,6 +145,14 @@ bool AppConfig::save() {
         out << root.dump(2) << '\n';
     }
     std::error_code ec;
+    if (fs::exists(m_path)) {
+        fs::remove(m_path, ec);
+        if (ec) {
+            m_error = "Could not replace " + m_path + ": " + ec.message();
+            return false;
+        }
+    }
+    ec.clear();
     fs::rename(temp, m_path, ec);
     if (ec) {
         m_error = "Could not save " + m_path + ": " + ec.message();
@@ -115,7 +165,11 @@ bool AppConfig::add_engine(const EngineEntry& entry) {
     for (const auto& existing : m_engines) {
         if (existing.name == entry.name) return false;
     }
-    m_engines.push_back(entry);
+    EngineEntry stored = entry;
+    if (!is_hex_color(stored.color)) {
+        stored.color = kPalette[m_engines.size() % kPaletteSize];
+    }
+    m_engines.push_back(stored);
     m_engines_changed();
     return true;
 }
@@ -126,6 +180,19 @@ bool AppConfig::remove_engine(const std::string& name) {
             m_engines.erase(it);
             m_engines_changed();
             return true;
+        }
+    }
+    return false;
+}
+
+bool AppConfig::set_engine_color(const std::string& name, const std::string& color) {
+    if (!is_hex_color(color)) return false;
+    for (auto& engine : m_engines) {
+        if (engine.name == name) {
+            engine.color = color;
+            const bool saved = save();
+            m_engine_colors_changed();
+            return saved;
         }
     }
     return false;

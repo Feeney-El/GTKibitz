@@ -7,6 +7,7 @@
 #include <gtkmm/paned.h>
 
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -26,6 +27,41 @@ struct EvalResult {
     std::string best_move;
 };
 
+struct EvalRequest {
+    std::string fen;
+    int ply = 0;
+};
+
+// One running analysis, paired one-to-one with a card in the engine pane. Each run owns its own
+// engine process and worker thread, so several engines can search the same position in parallel.
+// The address of a run is stable for its lifetime (the vector holds unique_ptrs), which is what
+// lets its worker thread keep a pointer to it.
+struct EngineRun {
+    std::string name;
+    EngineEntry entry;
+    std::string color;
+    EngineCard* card = nullptr; // owned by the GTK container
+
+    ChessEngine* engine = nullptr;
+    std::thread thread;
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool stop = false;
+    bool has_request = false;
+    bool searching = false;
+    bool has_result = false;
+    EvalRequest request;
+    EvalResult result;
+
+    // Latest scored line, kept for the card, the arrow and the summary line.
+    bool has_score = false;
+    int depth = 0;
+    int white_centipawns = 0;
+    bool mate = false;
+    int mate_moves = 0;
+    std::string best_move;
+};
+
 class AnalyzeTab : public Gtk::Box  {
 
 public:
@@ -38,33 +74,37 @@ protected:
     void show_fen_status(const std::string& message, bool ok);
     void on_board_move_played(const std::string& uci_move);
 
-    void request_evaluation();
-    void eval_worker();
-    void stream_search(const std::string& fen, int ply);
+    void request_evaluation_all();
+    void refresh_arrows();
     void on_evaluation_finished();
-    void on_engine_toggled();
+    void on_engine_toggled(const std::string& name);
     void on_flip_clicked();
-    void on_engine_choice_changed();
-    void refresh_engine_choices();
+    void on_engine_color_changed(const std::string& name, const std::string& color);
+    void on_engine_colors_changed();
+    void refresh_engine_cards();
     void update_move_list();
-    void start_engine();
-    void stop_engine();
+    void update_eval_status();
 
-    struct EvalRequest {
-        std::string fen;
-        int ply = 0;
-    };
+    EngineRun* find_run(const std::string& name);
+    void start_run(EngineRun& run);
+    void stop_run(EngineRun& run);
+    void eval_worker(EngineRun& run);
+    void stream_search(EngineRun& run, const std::string& fen, int ply);
 
     ChessboardWidget m_board_analyze;
     Gtk::Paned m_analyze_pane{Gtk::Orientation::HORIZONTAL};
     // Right of the board: an inner split with the position inputs on the left, and on the right a
-    // vertical split: the engine selection pane above, the evaluation status and plot below.
+    // vertical split: one card per engine above, the evaluation status and plot below.
     Gtk::Paned m_inner_pane{Gtk::Orientation::HORIZONTAL};
     Gtk::Box m_input_region{Gtk::Orientation::VERTICAL, 6};
     Gtk::Paned m_right_split{Gtk::Orientation::VERTICAL};
     Gtk::Box m_engine_region{Gtk::Orientation::VERTICAL, 6};
     Gtk::Box m_plot_region{Gtk::Orientation::VERTICAL, 6};
-    EngineCard m_engine_card;
+
+    // A card per imported engine, each with its own Start/Stop button and arrow-colour picker.
+    Gtk::ScrolledWindow m_engine_scrolled;
+    Gtk::Box m_engine_list{Gtk::Orientation::VERTICAL, 6};
+    std::vector<std::unique_ptr<EngineRun>> m_runs;
 
     // Move list under the PGN box: SAN for each move since the loaded position.
     Gtk::Label m_moves_title;
@@ -73,10 +113,6 @@ protected:
     std::string m_moves_start_fen;
     std::string m_moves_last_fen;
     std::vector<std::string> m_moves_san;
-
-    // The engine that is running, and the flag that ignores selection changes made by a refresh.
-    EngineEntry m_eval_entry;
-    bool m_refreshing_engines = false;
 
     // Button pane above the inputs: board controls. New buttons are appended to m_button_pane.
     Gtk::Box m_button_pane{Gtk::Orientation::HORIZONTAL, 6};
@@ -99,17 +135,7 @@ protected:
     Gtk::Label m_eval_status;
     EvalPlotWidget m_eval_plot;
 
-    // Evaluation engine: owned here. The worker reads its output; the GUI thread may send "stop".
-    ChessEngine* m_eval_engine = nullptr;
-    std::thread m_eval_thread;
-    std::mutex m_eval_mutex;
-    std::condition_variable m_eval_cv;
-    bool m_eval_stop = false;
-    bool m_eval_has_request = false;
-    bool m_eval_searching = false;
-    EvalRequest m_eval_request;
-    bool m_eval_has_result = false;
-    EvalResult m_eval_result;
+    // One dispatcher for all workers; each result is read from its run's own mutex.
     Glib::Dispatcher m_eval_dispatcher;
 
     // Plies since the position was loaded: the plot's x axis.

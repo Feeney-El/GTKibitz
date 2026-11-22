@@ -2,6 +2,7 @@
 #include "chessboardWidget.h"
 #include "castling.h"         // rook squares of a castling move
 #include "chess_logic_rs.h" // Rust FFI bindings
+#include "color_utils.h"
 
 #include <cairomm/surface.h>
 #include <gtkmm/gesturedrag.h>
@@ -168,13 +169,18 @@ void ChessboardWidget::set_evaluation(int white_centipawns, bool mate, int mate_
     queue_draw();
 }
 
-void ChessboardWidget::set_arrow(const std::string& uci_move) {
-    m_arrow_move = uci_move;
+void ChessboardWidget::set_arrows(const std::vector<BoardArrow>& arrows) {
+    m_arrows = arrows;
+    queue_draw();
+}
+
+void ChessboardWidget::set_arrow(const std::string& uci_move, const std::string& color) {
+    m_arrows = {BoardArrow{uci_move, color}};
     queue_draw();
 }
 
 void ChessboardWidget::clear_arrow() {
-    m_arrow_move.clear();
+    m_arrows.clear();
     queue_draw();
 }
 
@@ -780,12 +786,16 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
         }
     }
 
-    // 7. Best-move arrow, drawn over the pieces from the origin square to the destination.
-    if (m_arrow_move.length() >= 4) {
-        auto [fr, fc] = algebraic_to_logical(m_arrow_move.substr(0, 2));
-        auto [tr, tc] = algebraic_to_logical(m_arrow_move.substr(2, 2));
+    // 7. Best-move arrows, drawn over the pieces from the origin square to the destination. Each
+    //    running Analyze engine contributes one in its own colour so they can be compared.
+    for (const auto& arrow : m_arrows) {
+        const std::string& uci = arrow.uci_move;
+        if (uci.length() < 4) continue;
+        auto [fr, fc] = algebraic_to_logical(uci.substr(0, 2));
+        auto [tr, tc] = algebraic_to_logical(uci.substr(2, 2));
         const bool on_board = fr >= 0 && fr < 8 && fc >= 0 && fc < 8 && tr >= 0 && tr < 8 && tc >= 0 && tc < 8;
-        if (on_board && (fr != tr || fc != tc)) {
+        if (!on_board || (fr == tr && fc == tc)) continue;
+        {
             auto [fvr, fvc] = visual_to_logical(fr, fc);
             auto [tvr, tvc] = visual_to_logical(tr, tc);
             const double x0 = (fvc + 0.5) * sq_w;
@@ -804,11 +814,11 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
 
             // A promotion shows the piece it promotes to, semi-transparent on the promotion square,
             // so the arrow's choice of piece (queen, rook, bishop or knight) is visible.
-            if (m_arrow_move.length() == 5) {
+            if (uci.length() == 5) {
                 std::istringstream fen_in(m_fen);
                 std::string placement, side;
                 fen_in >> placement >> side;
-                const char promoted = static_cast<char>(std::toupper(static_cast<unsigned char>(m_arrow_move[4])));
+                const char promoted = static_cast<char>(std::toupper(static_cast<unsigned char>(uci[4])));
                 const std::string code = std::string(side == "b" ? "b" : "w") + promoted;
                 auto piece = m_pieces.find(code);
                 if (piece != m_pieces.end() && piece->second) {
@@ -822,8 +832,9 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
                 }
             }
 
+            const Gdk::RGBA colour = rgba_from_hex(arrow.color, Gdk::RGBA("#1A73E8"));
             cr->save();
-            cr->set_source_rgba(0.15, 0.6, 0.25, 0.8);
+            cr->set_source_rgba(colour.get_red(), colour.get_green(), colour.get_blue(), 0.8);
             cr->set_line_width(sq_w * 0.14);
             cr->move_to(x0, y0);
             cr->line_to(base_x, base_y);

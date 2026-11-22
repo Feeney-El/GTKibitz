@@ -24,7 +24,7 @@ engine before it is saved (`src/engines/engine_probe.{h,cpp}`).
 ## Schema
 
 ```json
-{ "version": 1, "engines": [ { "name": "...", "path": "...", "options": { "Name": "value" }, "go": "go depth {depth}" } ] }
+{ "version": 1, "engines": [ { "name": "...", "path": "...", "options": { "Name": "value" }, "go": "go depth {depth}", "color": "#1A73E8" } ] }
 ```
 
 - `name` is the identity an engine is known by in the app; it is unique.
@@ -32,6 +32,8 @@ engine before it is saved (`src/engines/engine_probe.{h,cpp}`).
   reply, so a value that one engine understands and another does not is harmless.
 - `go` is the search command a Play side sends; `{depth}` takes that side's Depth value. Analyze always
   searches with `go infinite` and ignores it.
+- `color` is the `#RRGGBB` colour of that engine's best-move arrow in Analyze. It is filled from a
+  palette when missing and written back when the user picks a new one.
 
 ## Decisions
 

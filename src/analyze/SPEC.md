@@ -12,7 +12,9 @@ The Analyze tab (`src/analyze/anal.{h,cpp}`) is the workspace for examining a po
 playing a game. It shows a board you can move pieces on, beside a pane where a position can be loaded
 by pasting a **FEN**, or a game pasted as **PGN** into a text area. It also shows the board's
 evaluation: a bar beside the board, a best-move arrow on the board, and a centipawn curve. The engine
-is chosen from the imported engines in Setup and started and stopped from the engine card. The move
+is chosen from one card per imported engine; any number of cards can run at once so their suggested
+moves can be compared. Each card carries a colour picker for its arrow, saved per engine in
+`config.json`. The move
 list of the game on the board is shown under the PGN box. Reading a pasted PGN and variations are not
 built yet.
 
@@ -32,12 +34,14 @@ built yet.
 
 ## Evaluation
 
-- **Engine.** One of the imported engines in `config.json`, chosen from the engine card's dropdown (the
-  engines are added in Setup; see `setup-tab`). Its `options` are sent after the `uci` handshake, but only
-  the ones the engine declares. The engine is off when the tab opens and runs only while the card says
-  *Stop engine*: the card's button starts it, and it stops it again. A missing binary is reported on the
-  status line and the card, and the board and plot keep working without it. Switching the engine while
-  it runs restarts the analysis on the new one.
+- **Engine.** Every engine in `config.json` gets its own card in a scrollable list (set up in
+  Setup). There is no selector: a card's button starts and stops only that engine, and several can
+  run at once. Its arrow colour is picked on the card and written back to config.json as `#RRGGBB`;
+  the colour is restored on the next run. A missing binary is reported on that card's status line.
+  Searching a new position restarts every running engine.
+- **Arrow colours.** Each running engine that has reported a best move draws its own arrow on the
+  board, in that engine's saved colour, so the suggestions can be compared. The bar and curve are
+  single-valued and follow the first engine with a score.
 - **Search.** `go infinite`: analysis runs until the position changes, like the analysis boards on
   lichess and chess.com. The engine searches deeper and deeper, and each `info` line with a depth and a
   score refines the bar, the status line and the plot's current point. Stopping and starting are the

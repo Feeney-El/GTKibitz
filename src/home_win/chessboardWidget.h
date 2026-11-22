@@ -14,6 +14,13 @@
 #include <map>
 #include <utility>
 
+// One best-move arrow on the board. Each running Analyze engine contributes its own, painted in
+// that engine's colour so several suggestions can be compared at a glance.
+struct BoardArrow {
+    std::string uci_move;
+    std::string color; // "#RRGGBB"
+};
+
 class ChessboardWidget : public Gtk::DrawingArea {
 public:
     ChessboardWidget();
@@ -44,8 +51,10 @@ public:
     bool has_evaluation() const { return m_has_evaluation; }
     int evaluation() const { return m_evaluation; }
 
-    // Best-move arrow over the board, from a UCI move; only the Analyze tab draws one.
-    void set_arrow(const std::string& uci_move);
+    // Best-move arrows over the board, from UCI moves; only the Analyze tab draws them. Each
+    // entry carries the colour of the engine that suggested it.
+    void set_arrows(const std::vector<BoardArrow>& arrows);
+    void set_arrow(const std::string& uci_move, const std::string& color = "#1A73E8");
     void clear_arrow();
 
     // Signal emitted when the user makes a valid move with the mouse
@@ -98,7 +107,7 @@ private:
     double m_drag_x = 0.0;
     double m_drag_y = 0.0;
 
-    std::string m_arrow_move;
+    std::vector<BoardArrow> m_arrows;
 
     bool m_eval_bar_visible = false;
     bool m_has_evaluation = false;

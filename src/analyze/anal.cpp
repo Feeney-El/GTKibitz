@@ -159,7 +159,7 @@ AnalyzeTab::AnalyzeTab() {
     m_eval_plot.set_vexpand(true);
 
     // -------------------------------------------------------------
-    // Input pane: FEN and PGN. Plot pane: the engine card, then the evaluation status and curve.
+    // Input pane: FEN and PGN. Plot pane: the engine cards, then the evaluation status and curve.
     // -------------------------------------------------------------
     m_flip_icon.set("static/button/swap_vert_24dp_000000_FILL0_wght400_GRAD0_opsz24.png");
     m_flip_icon.set_pixel_size(20);
@@ -191,24 +191,27 @@ AnalyzeTab::AnalyzeTab() {
     m_input_region.append(m_moves_title);
     m_input_region.append(m_moves_scrolled);
 
-    // Engine selection pane on top; the evaluation status and curve in their own pane below.
-    m_engine_card.signal_toggle_requested().connect(sigc::mem_fun(*this, &AnalyzeTab::on_engine_toggled));
-    m_engine_card.signal_engine_changed().connect(sigc::mem_fun(*this, &AnalyzeTab::on_engine_choice_changed));
-    m_engine_card.set_status("Engine off");
-    m_engine_region.append(m_engine_card);
+    // One card per engine in the top half; this region scrolls and can be enlarged by the user.
+    m_engine_list.set_margin(6);
+    m_engine_scrolled.set_child(m_engine_list);
+    m_engine_scrolled.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
+    // Tall enough to show a couple of whole cards; the list scrolls when there are more.
+    m_engine_scrolled.set_size_request(-1, 260);
+    m_engine_region.set_vexpand(true);
+    m_engine_region.append(m_engine_scrolled);
 
     m_plot_region.set_size_request(260, 100);
     m_plot_region.append(m_eval_status);
     m_plot_region.append(m_eval_plot);
 
     m_right_split.set_start_child(m_engine_region);
-    m_right_split.set_resize_start_child(false);
+    m_right_split.set_resize_start_child(true);
     m_right_split.set_shrink_start_child(false);
     m_right_split.set_end_child(m_plot_region);
     m_right_split.set_resize_end_child(true);
     m_right_split.set_shrink_end_child(false);
     m_right_split.set_wide_handle(true);
-    m_right_split.set_position(170);
+    m_right_split.set_position(400);
 
     m_inner_pane.set_start_child(m_input_region);
     m_inner_pane.set_resize_start_child(false);
@@ -243,87 +246,172 @@ AnalyzeTab::AnalyzeTab() {
         sigc::mem_fun(*this, &AnalyzeTab::on_board_move_played));
     m_eval_dispatcher.connect(sigc::mem_fun(*this, &AnalyzeTab::on_evaluation_finished));
 
-    m_eval_status.set_text("Start the engine to evaluate this position.");
+    m_eval_status.set_text("Start an engine to evaluate this position.");
 
-    refresh_engine_choices();
-    AppConfig::instance().signal_engines_changed().connect(sigc::mem_fun(*this, &AnalyzeTab::refresh_engine_choices));
+    refresh_engine_cards();
+    AppConfig::instance().signal_engines_changed().connect(sigc::mem_fun(*this, &AnalyzeTab::refresh_engine_cards));
+    AppConfig::instance().signal_engine_colors_changed().connect(sigc::mem_fun(*this, &AnalyzeTab::on_engine_colors_changed));
     m_moves_start_fen = m_board_analyze.get_fen();
     m_moves_last_fen = m_moves_start_fen;
     update_move_list();
 }
 
 AnalyzeTab::~AnalyzeTab() {
-    stop_engine();
+    for (auto& run : m_runs) stop_run(*run);
 }
 
-// The engine card's button: starts the engine when it is off, stops it when it is running.
-void AnalyzeTab::on_engine_toggled() {
-    if (m_eval_engine) {
-        stop_engine();
-    } else {
-        start_engine();
+EngineRun* AnalyzeTab::find_run(const std::string& name) {
+    for (auto& run : m_runs) {
+        if (run->name == name) return run.get();
     }
+    return nullptr;
 }
 
-void AnalyzeTab::start_engine() {
-    const std::string name = m_engine_card.selected_engine_name();
+// ---------------------------------------------------------------------------
+// Cards: one per engine imported in Setup, added/removed as the registry changes.
+// ---------------------------------------------------------------------------
+void AnalyzeTab::refresh_engine_cards() {
     const auto& engines = AppConfig::instance().engines();
-    const auto chosen = std::find_if(engines.begin(), engines.end(),
-                                     [&name](const EngineEntry& e) { return e.name == name; });
-    if (chosen == engines.end()) {
-        m_eval_status.set_text("Add an engine in Setup first.");
-        m_engine_card.set_status("No engine");
-        return;
+
+    // Remove cards whose engine was deleted in Setup, stopping its analysis first.
+    for (int i = static_cast<int>(m_runs.size()) - 1; i >= 0; --i) {
+        EngineRun& run = *m_runs[i];
+        const bool still_imported = std::any_of(engines.begin(), engines.end(),
+            [&run](const EngineEntry& e) { return e.name == run.name; });
+        if (still_imported) continue;
+        stop_run(run);
+        m_engine_list.remove(*run.card);
+        m_runs.erase(m_runs.begin() + i);
     }
 
-    m_eval_entry = *chosen;
-    m_eval_engine = chess_engine_launch(m_eval_entry.path.c_str());
-    if (!m_eval_engine) {
-        m_eval_status.set_text("No engine found at " + m_eval_entry.path);
-        m_engine_card.set_status("Engine not found");
-        return;
-    }
-    {
-        std::lock_guard<std::mutex> lock(m_eval_mutex);
-        m_eval_stop = false;
-        m_eval_has_request = false;
-        m_eval_has_result = false;
-    }
-    m_eval_thread = std::thread(&AnalyzeTab::eval_worker, this);
-    m_engine_card.set_running(true);
-    m_engine_card.set_status("Starting…");
-    request_evaluation();
-}
-
-// Stops the search, joins the worker, and quits the engine. The bar and arrow go with it; the plot
-// keeps its history so the curve survives a pause.
-void AnalyzeTab::stop_engine() {
-    if (!m_eval_engine) return;
-    {
-        std::lock_guard<std::mutex> lock(m_eval_mutex);
-        m_eval_stop = true;
-        if (m_eval_searching) {
-            chess_engine_send(m_eval_engine, "stop");
+    for (const auto& engine : engines) {
+        EngineRun* run = find_run(engine.name);
+        if (!run) {
+            auto fresh = std::make_unique<EngineRun>();
+            fresh->name = engine.name;
+            fresh->entry = engine;
+            fresh->color = engine.color;
+            fresh->card = Gtk::make_managed<EngineCard>(engine.name, engine.color);
+            fresh->card->signal_toggle_requested().connect(
+                sigc::mem_fun(*this, &AnalyzeTab::on_engine_toggled));
+            fresh->card->signal_color_changed().connect(
+                sigc::mem_fun(*this, &AnalyzeTab::on_engine_color_changed));
+            m_engine_list.append(*fresh->card);
+            m_runs.push_back(std::move(fresh));
+        } else {
+            run->entry = engine;
+            run->color = engine.color;
+            run->card->set_color(engine.color);
         }
     }
-    m_eval_cv.notify_all();
-    if (m_eval_thread.joinable()) {
-        m_eval_thread.join();
-    }
-    chess_engine_terminate(m_eval_engine);
-    chess_engine_destroy(m_eval_engine);
-    m_eval_engine = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(m_eval_mutex);
-        m_eval_has_request = false;
-        m_eval_has_result = false;
-    }
+    refresh_arrows();
+    update_eval_status();
+}
 
-    m_board_analyze.clear_evaluation();
-    m_board_analyze.clear_arrow();
-    m_engine_card.set_running(false);
-    m_engine_card.set_status("Engine off");
-    m_eval_status.set_text("Engine off. Start it to evaluate this position.");
+void AnalyzeTab::on_engine_toggled(const std::string& name) {
+    EngineRun* run = find_run(name);
+    if (!run) return;
+    if (run->engine) stop_run(*run);
+    else start_run(*run);
+}
+
+// A colour picked in one card is saved by AppConfig (which emits the signal handled below), and
+// applied here immediately so the arrow on the board changes even before that round trip.
+void AnalyzeTab::on_engine_color_changed(const std::string& name, const std::string& color) {
+    if (EngineRun* run = find_run(name)) {
+        run->color = color;
+        refresh_arrows();
+    }
+    AppConfig::instance().set_engine_color(name, color);
+}
+
+void AnalyzeTab::on_engine_colors_changed() {
+    const auto& engines = AppConfig::instance().engines();
+    for (auto& run : m_runs) {
+        const auto it = std::find_if(engines.begin(), engines.end(),
+            [&run](const EngineEntry& e) { return e.name == run->name; });
+        if (it == engines.end()) continue;
+        run->color = it->color;
+        run->card->set_color(it->color); // blocked: does not re-emit signal_color_changed
+    }
+    refresh_arrows();
+}
+
+void AnalyzeTab::refresh_arrows() {
+    std::vector<BoardArrow> arrows;
+    for (const auto& run : m_runs) {
+        if (run->engine && !run->best_move.empty()) {
+            arrows.push_back({run->best_move, run->color});
+        }
+    }
+    m_board_analyze.set_arrows(arrows);
+}
+
+// ---------------------------------------------------------------------------
+// Engine processes. Each card starts and stops only its own engine.
+// ---------------------------------------------------------------------------
+void AnalyzeTab::start_run(EngineRun& run) {
+    if (run.engine) return;
+
+    run.engine = chess_engine_launch(run.entry.path.c_str());
+    if (!run.engine) {
+        m_eval_status.set_text("No engine found at " + run.entry.path);
+        run.card->set_status("Engine not found");
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(run.mutex);
+        run.stop = false;
+        run.has_request = false;
+        run.has_result = false;
+    }
+    run.has_score = false;
+    run.depth = 0;
+    run.best_move.clear();
+    run.thread = std::thread(&AnalyzeTab::eval_worker, this, std::ref(run));
+    run.card->set_running(true);
+    run.card->set_status("Starting…");
+    {
+        std::lock_guard<std::mutex> lock(run.mutex);
+        run.request = EvalRequest{m_board_analyze.get_fen(), m_ply};
+        run.has_request = true;
+    }
+    run.cv.notify_one();
+    update_eval_status();
+}
+
+// Stops the search, joins the worker, and quits this engine. Its arrow goes with it; the plot
+// keeps its history so the curve survives a pause.
+void AnalyzeTab::stop_run(EngineRun& run) {
+    if (!run.engine) return;
+    {
+        std::lock_guard<std::mutex> lock(run.mutex);
+        run.stop = true;
+        if (run.searching) {
+            chess_engine_send(run.engine, "stop");
+        }
+    }
+    run.cv.notify_all();
+    if (run.thread.joinable()) {
+        run.thread.join();
+    }
+    chess_engine_terminate(run.engine);
+    chess_engine_destroy(run.engine);
+    run.engine = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(run.mutex);
+        run.has_request = false;
+        run.has_result = false;
+        run.searching = false;
+    }
+    run.has_score = false;
+    run.depth = 0;
+    run.best_move.clear();
+
+    run.card->set_running(false);
+    run.card->set_status("Engine off");
+    refresh_arrows();
+    update_eval_status();
 }
 
 void AnalyzeTab::on_flip_clicked() {
@@ -348,7 +436,7 @@ void AnalyzeTab::on_load_fen() {
         m_moves_last_fen = fen;
         m_moves_san.clear();
         update_move_list();
-        request_evaluation();
+        request_evaluation_all();
     } else {
         show_fen_status("Not a legal FEN — the board is unchanged.", false);
     }
@@ -368,7 +456,7 @@ void AnalyzeTab::on_board_move_played(const std::string& uci_move) {
     update_move_list();
 
     ++m_ply;
-    request_evaluation();
+    request_evaluation_all();
 }
 
 void AnalyzeTab::update_move_list() {
@@ -376,91 +464,76 @@ void AnalyzeTab::update_move_list() {
     m_moves_label.set_text(text.empty() ? "No moves yet." : text);
 }
 
-// Refills the selector from Setup. A refresh changes the selection without the user, so its signal
-// is ignored, and a running engine that was removed from Setup is stopped.
-void AnalyzeTab::refresh_engine_choices() {
-    std::vector<std::string> names;
-    for (const auto& engine : AppConfig::instance().engines()) names.push_back(engine.name);
-
-    m_refreshing_engines = true;
-    m_engine_card.set_engine_names(names);
-    m_refreshing_engines = false;
-
-    if (m_eval_engine && std::find(names.begin(), names.end(), m_eval_entry.name) == names.end()) {
-        stop_engine();
+// Replaces the position being analysed for every running engine. A search already running is
+// stopped, and the worker starts the new position once that search reports its bestmove.
+void AnalyzeTab::request_evaluation_all() {
+    std::vector<EngineRun*> running;
+    for (auto& run : m_runs) {
+        if (run->engine) running.push_back(run.get());
     }
-}
+    if (running.empty()) return;
 
-// The user picked another engine: a running analysis restarts on it, and a stopped one starts on
-// it the next time Start is pressed.
-void AnalyzeTab::on_engine_choice_changed() {
-    if (m_refreshing_engines || !m_eval_engine) return;
-    if (m_engine_card.selected_engine_name() == m_eval_entry.name) return;
-    stop_engine();
-    start_engine();
-}
-
-// Replaces the position being analysed. A search already running is stopped, and the worker
-// starts the new position once that search reports its bestmove.
-void AnalyzeTab::request_evaluation() {
-    if (!m_eval_engine) return;
-    m_board_analyze.clear_arrow();
-    {
-        std::lock_guard<std::mutex> lock(m_eval_mutex);
-        m_eval_request = EvalRequest{m_board_analyze.get_fen(), m_ply};
-        m_eval_has_request = true;
-        if (m_eval_searching) {
-            chess_engine_send(m_eval_engine, "stop");
+    for (EngineRun* run : running) {
+        run->best_move.clear();
+        {
+            std::lock_guard<std::mutex> lock(run->mutex);
+            run->request = EvalRequest{m_board_analyze.get_fen(), m_ply};
+            run->has_request = true;
+            if (run->searching) {
+                chess_engine_send(run->engine, "stop");
+            }
         }
+        run->cv.notify_one();
     }
-    m_eval_cv.notify_one();
-    m_eval_status.set_text("Evaluating…");
+    // Old arrows point to moves from the previous position; hide them until the engines answer.
+    m_board_analyze.clear_arrow();
+    update_eval_status();
 }
 
 // Analysis runs until the position changes, like an analysis board on a web site: the engine
 // searches deeper and deeper, and every info line refines the score shown.
-void AnalyzeTab::eval_worker() {
-    chess_engine_send(m_eval_engine, "uci");
-    char* uci_reply = chess_engine_read_all_until(m_eval_engine, "uciok");
+void AnalyzeTab::eval_worker(EngineRun& run) {
+    chess_engine_send(run.engine, "uci");
+    char* uci_reply = chess_engine_read_all_until(run.engine, "uciok");
     const EngineProbe probe = parse_uci_reply(uci_reply ? uci_reply : "");
     if (uci_reply) chess_engine_free_string(uci_reply);
     auto declared = [&probe](const std::string& option) {
         return std::find(probe.options.begin(), probe.options.end(), option) != probe.options.end();
     };
-    for (const auto& [name, value] : m_eval_entry.options) {
+    for (const auto& [name, value] : run.entry.options) {
         if (declared(name)) {
-            chess_engine_send(m_eval_engine, ("setoption name " + name + " value " + value).c_str());
+            chess_engine_send(run.engine, ("setoption name " + name + " value " + value).c_str());
         }
     }
 
-    chess_engine_send(m_eval_engine, "isready");
-    chess_engine_free_string(chess_engine_read_until(m_eval_engine, "readyok"));
+    chess_engine_send(run.engine, "isready");
+    chess_engine_free_string(chess_engine_read_until(run.engine, "readyok"));
 
     for (;;) {
         EvalRequest request;
         {
-            std::unique_lock<std::mutex> lock(m_eval_mutex);
-            m_eval_cv.wait(lock, [this] { return m_eval_stop || m_eval_has_request; });
-            if (m_eval_stop) return;
-            request = m_eval_request;
-            m_eval_has_request = false;
-            m_eval_searching = true;
-            chess_engine_send(m_eval_engine, ("position fen " + request.fen).c_str());
-            chess_engine_send(m_eval_engine, "go infinite");
+            std::unique_lock<std::mutex> lock(run.mutex);
+            run.cv.wait(lock, [&run] { return run.stop || run.has_request; });
+            if (run.stop) return;
+            request = run.request;
+            run.has_request = false;
+            run.searching = true;
+            chess_engine_send(run.engine, ("position fen " + request.fen).c_str());
+            chess_engine_send(run.engine, "go infinite");
         }
 
-        stream_search(request.fen, request.ply);
+        stream_search(run, request.fen, request.ply);
 
-        std::lock_guard<std::mutex> lock(m_eval_mutex);
-        m_eval_searching = false;
+        std::lock_guard<std::mutex> lock(run.mutex);
+        run.searching = false;
     }
 }
 
 // Reads the search's output until its bestmove, posting every scored info line to the GUI thread.
-void AnalyzeTab::stream_search(const std::string& fen, int ply) {
+void AnalyzeTab::stream_search(EngineRun& run, const std::string& fen, int ply) {
     bool posted = false;
     for (;;) {
-        char* raw = chess_engine_read_line(m_eval_engine);
+        char* raw = chess_engine_read_line(run.engine);
         if (!raw) return;
         const std::string line = raw;
         chess_engine_free_string(raw);
@@ -468,10 +541,10 @@ void AnalyzeTab::stream_search(const std::string& fen, int ply) {
         if (line.rfind("bestmove", 0) == 0) {
             // A terminal position (checkmate) gets a bestmove with no score. A search stopped for a
             // newer position reports nothing, because that position is already queued.
-            std::lock_guard<std::mutex> lock(m_eval_mutex);
-            if (!posted && !m_eval_has_request) {
-                m_eval_result = EvalResult{fen, ply, false, 0, 0};
-                m_eval_has_result = true;
+            std::lock_guard<std::mutex> lock(run.mutex);
+            if (!posted && !run.has_request) {
+                run.result = EvalResult{fen, ply, false, 0, 0};
+                run.has_result = true;
                 m_eval_dispatcher.emit();
             }
             return;
@@ -484,52 +557,94 @@ void AnalyzeTab::stream_search(const std::string& fen, int ply) {
 
         posted = true;
         {
-            std::lock_guard<std::mutex> lock(m_eval_mutex);
-            m_eval_result = result;
-            m_eval_has_result = true;
+            std::lock_guard<std::mutex> lock(run.mutex);
+            run.result = result;
+            run.has_result = true;
         }
         m_eval_dispatcher.emit();
     }
 }
 
 void AnalyzeTab::on_evaluation_finished() {
-    EvalResult result;
-    {
-        std::lock_guard<std::mutex> lock(m_eval_mutex);
-        if (!m_eval_has_result) return;
-        result = m_eval_result;
-        m_eval_has_result = false;
+    EvalResult primary;
+    bool have_primary = false;
+
+    for (auto& entry : m_runs) {
+        EngineRun& run = *entry;
+        EvalResult result;
+        {
+            std::lock_guard<std::mutex> lock(run.mutex);
+            if (!run.has_result) continue;
+            result = run.result;
+            run.has_result = false;
+        }
+
+        // The engine was stopped while a result was queued, or the board moved on.
+        if (!run.engine) continue;
+        if (result.fen != m_board_analyze.get_fen() || result.ply != m_ply) continue;
+
+        if (!result.best_move.empty()) run.best_move = result.best_move;
+
+        if (!result.ok) {
+            run.card->set_status("Running · no score yet");
+        } else {
+            run.has_score = true;
+            run.depth = result.depth;
+            run.white_centipawns = result.white_centipawns;
+            run.mate = result.mate;
+            run.mate_moves = result.mate_moves;
+            run.card->set_status("Running · depth " + std::to_string(result.depth) +
+                                 (result.best_move.empty() ? "" : " · " + result.best_move));
+            if (!have_primary) {
+                primary = result;
+                have_primary = true;
+            }
+        }
     }
 
-    // The engine was stopped while a result was queued.
-    if (!m_eval_engine) return;
+    // One coloured arrow per engine that has suggested a move.
+    refresh_arrows();
 
-    // The board or the ply moved on while the engine was thinking: a newer request is queued.
-    if (result.fen != m_board_analyze.get_fen() || result.ply != m_ply) return;
+    // The bar and the curve stay single-valued, so the first engine with a score drives them.
+    if (have_primary) {
+        m_board_analyze.set_evaluation(primary.white_centipawns, primary.mate, primary.mate_moves);
+        m_eval_plot.add_point(primary.ply, primary.white_centipawns);
 
-    if (result.best_move.empty()) {
-        m_board_analyze.clear_arrow();
-    } else {
-        m_board_analyze.set_arrow(result.best_move);
+        const std::string winner = primary.white_centipawns > 0 ? "White" : "Black";
+        if (primary.mate && primary.mate_moves == 0) {
+            m_eval_status.set_text("Checkmate: " + winner + " wins");
+        } else if (primary.mate) {
+            m_eval_status.set_text("Mate in " + std::to_string(primary.mate_moves) + " for " + winner +
+                                   ", depth " + std::to_string(primary.depth));
+        } else {
+            m_eval_status.set_text("Evaluation (White): " + pawns_text(primary.white_centipawns) +
+                                   " pawns, depth " + std::to_string(primary.depth));
+        }
     }
+    update_eval_status();
+}
 
-    if (!result.ok) {
-        m_eval_status.set_text("The engine returned no score for this position.");
+void AnalyzeTab::update_eval_status() {
+    int running = 0;
+    for (const auto& run : m_runs) {
+        if (run->engine) ++running;
+    }
+    if (running == 0) {
+        m_eval_status.set_text(m_runs.empty()
+            ? "Add an engine in Setup to analyse this position."
+            : "Engine off. Start one to evaluate this position.");
         return;
     }
 
-    m_engine_card.set_status("Running · depth " + std::to_string(result.depth));
-    m_board_analyze.set_evaluation(result.white_centipawns, result.mate, result.mate_moves);
-    m_eval_plot.add_point(result.ply, result.white_centipawns);
-
-    const std::string winner = result.white_centipawns > 0 ? "White" : "Black";
-    if (result.mate && result.mate_moves == 0) {
-        m_eval_status.set_text("Checkmate: " + winner + " wins");
-    } else if (result.mate) {
-        m_eval_status.set_text("Mate in " + std::to_string(result.mate_moves) + " for " + winner +
-                               ", depth " + std::to_string(result.depth));
-    } else {
-        m_eval_status.set_text("Evaluation (White): " + pawns_text(result.white_centipawns) +
-                               " pawns, depth " + std::to_string(result.depth));
+    // Name the first engine that has reported a score, and how many are running beside it.
+    for (const auto& run : m_runs) {
+        if (!run->engine || !run->has_score) continue;
+        m_eval_status.set_text(std::to_string(running) + " engine" + (running == 1 ? "" : "s") +
+                               " · " + run->name + ": " + pawns_text(run->white_centipawns) +
+                               " pawns, depth " + std::to_string(run->depth) +
+                               (run->best_move.empty() ? "" : " · best " + run->best_move));
+        return;
     }
+    m_eval_status.set_text(std::to_string(running) + " engine" + (running == 1 ? "" : "s") +
+                           " evaluating…");
 }
