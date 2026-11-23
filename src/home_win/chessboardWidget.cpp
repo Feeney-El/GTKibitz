@@ -130,6 +130,9 @@ bool ChessboardWidget::set_fen(const std::string& fen) {
     m_anim_pieces.clear();
 
     m_fen = fen;
+    // This is the root of a new move history: every move from here is replayed to the
+    // engine so it sees repetitions, not just the final position.
+    m_start_fen = fen;
     update_board_from_fen();
     clear_selection();
     // A new position has no last move: drop the previous one's highlight.
@@ -138,6 +141,10 @@ bool ChessboardWidget::set_fen(const std::string& fen) {
     queue_draw();
 
     return true;
+}
+
+std::string ChessboardWidget::position_command() const {
+    return build_position_command(m_start_fen, m_uci_move_list);
 }
 
 void ChessboardWidget::board_layout(int width, int height, double& offset_x, double& offset_y, double& scaled) const {

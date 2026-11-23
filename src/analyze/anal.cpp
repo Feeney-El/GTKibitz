@@ -389,7 +389,8 @@ void AnalyzeTab::start_run(EngineRun& run) {
     run.card->set_status("Starting…");
     {
         std::lock_guard<std::mutex> lock(run.mutex);
-        run.request = EvalRequest{m_board_analyze.get_fen(), m_ply};
+        run.request = EvalRequest{m_board_analyze.get_fen(), m_ply,
+                                  m_board_analyze.position_command()};
         run.has_request = true;
     }
     run.cv.notify_one();
@@ -493,7 +494,8 @@ void AnalyzeTab::request_evaluation_all() {
         run->best_move.clear();
         {
             std::lock_guard<std::mutex> lock(run->mutex);
-            run->request = EvalRequest{m_board_analyze.get_fen(), m_ply};
+            run->request = EvalRequest{m_board_analyze.get_fen(), m_ply,
+                                       m_board_analyze.position_command()};
             run->has_request = true;
             if (run->searching) {
                 chess_engine_send(run->engine, "stop");
@@ -534,7 +536,7 @@ void AnalyzeTab::eval_worker(EngineRun& run) {
             request = run.request;
             run.has_request = false;
             run.searching = true;
-            chess_engine_send(run.engine, ("position fen " + request.fen).c_str());
+            chess_engine_send(run.engine, request.position_cmd.c_str());
             chess_engine_send(run.engine, "go infinite");
         }
 

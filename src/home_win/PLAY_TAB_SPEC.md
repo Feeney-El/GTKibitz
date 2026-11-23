@@ -67,7 +67,13 @@ Both colours use it, so their panels are identical by construction.
   threads and hash are sent only when the engine declares them in its `uci` reply, so Lc0 is never
   sent `UCI_Elo`.
   - *Rejected:* one dropdown for the whole tab. Two engines can play each other only when each side has
-    its own choice.
+    its own choice.- **The engine receives the whole game, not a FEN snapshot.** Before each search the board builds
+  `position fen <start FEN> moves <every UCI move>`, snapshots it on the GUI thread, and passes the
+  copy to the engine worker. Replaying the moves is what lets the engine apply threefold repetition
+  and the fifty-move rule; a bare current FEN carries neither. The move list is the board widget's
+  own history, so human and engine moves are both included in order.
+
+
 
 - **The game ends when the side to move has no legal move.** The Play tab asks the logic library for the
   legal moves after every move. If there are none, a move carrying `#` (the SAN from `san_from_fen_and_uci`)

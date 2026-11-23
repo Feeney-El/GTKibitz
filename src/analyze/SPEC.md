@@ -38,7 +38,11 @@ built yet.
   Setup). There is no selector: a card's button starts and stops only that engine, and several can
   run at once. Its arrow colour is picked on the card and written back to config.json as `#RRGGBB`;
   the colour is restored on the next run. A missing binary is reported on that card's status line.
-  Searching a new position restarts every running engine.
+  Searching a new position restarts every running engine.- **Position history.** Each request carries a replayable `position fen <root FEN> moves <UCI moves>`
+  command built from the board's own move list on the GUI thread. Replaying the moves from the FEN
+  the analysis started at lets the engine apply threefold repetition and the fifty-move rule; the
+  bare current FEN that used to be sent hid both.
+
 - **Arrow colours.** Each running engine that has reported a best move draws its own arrow on the
   board, in that engine's saved colour, so the suggestions can be compared. The bar and curve are
   single-valued and follow the first engine with a score.

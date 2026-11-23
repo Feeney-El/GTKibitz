@@ -30,6 +30,8 @@ struct EvalResult {
 struct EvalRequest {
     std::string fen;
     int ply = 0;
+    // Full UCI position command (start FEN + UCI moves), snapshotted on the UI thread.
+    std::string position_cmd;
 };
 
 // One running analysis, paired one-to-one with a card in the engine pane. Each run owns its own

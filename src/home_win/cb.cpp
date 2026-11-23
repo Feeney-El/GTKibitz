@@ -437,7 +437,8 @@ ChessEngine* ChessboardTab::ensure_side_engine(int side, const PlaySettings& set
     return engine;
 }
 
-void ChessboardTab::run_engine_calculation(bool white, PlaySettings setup, unsigned long generation) {
+void ChessboardTab::run_engine_calculation(bool white, PlaySettings setup, unsigned long generation,
+                                           std::string position_cmd) {
     ChessEngine* engine = ensure_side_engine(white ? 0 : 1, setup);
     if (!engine) {
         {
@@ -449,8 +450,11 @@ void ChessboardTab::run_engine_calculation(bool white, PlaySettings setup, unsig
         return;
     }
 
-    std::string pos_cmd = "position fen " + m_board.get_fen();
-    chess_engine_send(engine, pos_cmd.c_str());
+    // The UI thread snapshotted the full history (start FEN + every UCI move) before
+    // starting this worker. Replaying the moves lets the engine detect threefold
+    // repetition and the fifty-move rule instead of judging an isolated position.
+    std::cout << "Engine " << setup.entry.name << ": " << position_cmd << std::endl;
+    chess_engine_send(engine, position_cmd.c_str());
 
     // The engine's own search command from Setup; {depth} takes the side's Depth value.
     std::string go_cmd = setup.entry.go.empty() ? "go depth {depth}" : setup.entry.go;
@@ -561,7 +565,11 @@ void ChessboardTab::trigger_engine_move() {
         m_engine_result_generation = 0;
     }
 
-    m_engine_thread = std::thread(&ChessboardTab::run_engine_calculation, this, white, setup, generation);
+    // Snapshot on the UI thread: the board widget must not be read from the worker, and
+    // more moves may be played while this search is running.
+    const std::string position_cmd = m_board.position_command();
+    m_engine_thread = std::thread(&ChessboardTab::run_engine_calculation, this, white, setup,
+                                  generation, position_cmd);
 }
 
 std::string ChessboardTab::extract_move_from_bestmove(const char* bestmove_line) {

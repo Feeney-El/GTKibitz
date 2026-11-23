@@ -14,6 +14,8 @@
 #include <map>
 #include <utility>
 
+#include "position_command.h"
+
 // One best-move arrow on the board. Each running Analyze engine contributes its own, painted in
 // that engine's colour so several suggestions can be compared at a glance.
 struct BoardArrow {
@@ -32,6 +34,12 @@ public:
     // on such a FEN rather than reporting an error, so it must never reach it.
     bool set_fen(const std::string& fen);
     std::string get_fen() const { return m_fen; }
+
+    // UCI "position" command built from the start of this board's history: the FEN the
+    // game/analysis began at, followed by every UCI move played since. Engines replay the
+    // moves to handle threefold repetition and the fifty-move rule; a bare current FEN
+    // carries neither. Call this on the UI thread and pass a copy to worker threads.
+    std::string position_command() const;
 
     // `animate` false places the pieces at once: a drag has already carried the piece to the square.
     bool play_move(const std::string& uci_move, bool animate = true); // Call this when the engine plays
@@ -90,6 +98,9 @@ private:
 
     // State
     std::string m_fen;
+    // The FEN the current move history started from. set_fen() resets both this and
+    // m_uci_move_list, so position_command() can always replay the full history.
+    std::string m_start_fen;
     std::string m_board_state[8][8];
     bool m_is_flipped = false;
     bool m_input_enabled = true;

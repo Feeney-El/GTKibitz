@@ -67,7 +67,8 @@ private:
     ChessEngine* ensure_side_engine(int side, const PlaySettings& setup);
     void release_side_engine(int side);
     void trigger_engine_move();
-    void run_engine_calculation(bool white, PlaySettings setup, unsigned long generation);
+    void run_engine_calculation(bool white, PlaySettings setup, unsigned long generation,
+                                std::string position_cmd);
     void on_engine_calculation_finished();
     std::string extract_move_from_bestmove(const char* bestmove_line);
     
