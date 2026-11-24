@@ -22,6 +22,12 @@ public:
     void show(MoveNode* root, const MoveNode* current);
 
     sigc::signal<void(MoveNode*)> signal_node_selected() { return m_signal_node_selected; }
+    // Left/Right while the list has focus: -1 steps back, +1 steps forward. The owner of the move
+    // tree applies it, so the plot's keys can take exactly the same path.
+    sigc::signal<void(int)>& signal_step_requested() { return m_step_requested; }
+
+    // Scrolls the selected move into view after the list has been rebuilt.
+    void scroll_to_current();
 
 private:
     struct Block {
@@ -34,10 +40,9 @@ private:
     void end_paragraph(const Glib::RefPtr<Gtk::TextBuffer>& buffer, int begin, int depth);
     MoveNode* node_at(double x, double y);
     void draw_rules(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height);
-    // Left selects the move before the current one, Right the next move of the main line. Both are
-    // consumed even where they select nothing, so the read-only text view keeps its cursor still.
+    // Left asks for the previous move, Right for the next one. Both are consumed even where they
+    // select nothing, so the read-only text view keeps its cursor still.
     bool on_key_pressed(guint keyval);
-    void scroll_to_current();
 
     Gtk::TextView m_text;
     Gtk::DrawingArea m_rules;
@@ -48,4 +53,5 @@ private:
     std::map<const MoveNode*, int> m_node_offsets;
     std::vector<Block> m_blocks;
     sigc::signal<void(MoveNode*)> m_signal_node_selected;
+    sigc::signal<void(int)> m_step_requested;
 };

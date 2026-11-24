@@ -34,7 +34,10 @@ public:
     // on such a FEN rather than reporting an error, so it must never reach it.
     // keep_evaluation: the score and the bar's drawn position survive, so the bar glides from the
     // last score to the next one. Used when moving through a known line, not for a new game.
-    bool set_fen(const std::string& fen, bool keep_evaluation = false);
+    // animate: pieces that moved since the previous position glide to their new squares, the way
+    // chessground (lichess) animates setPieces; vanished pieces fade out. Used when stepping through
+    // a game in Analyze. A new game or a pasted FEN loads instantly.
+    bool set_fen(const std::string& fen, bool keep_evaluation = false, bool animate = false);
     std::string get_fen() const { return m_fen; }
 
     // UCI "position" command built from the start of this board's history: the FEN the
@@ -83,7 +86,17 @@ protected:
 
 private:
     void load_pieces();
+    // Fills a board-state array from `fen`; empty squares read "  ". False when the FEN cannot be
+    // read, which the public API has already ruled out.
+    static bool decode_fen_board(const std::string& fen, std::string (&board)[8][8]);
     void update_board_from_fen();
+    // Plans the glide from `old_state` to the position now in m_fen, mirroring chessground's
+    // computePlan (src/anim.ts): each piece that appeared takes the nearest vanished piece of the
+    // same code as its origin, and vanished pieces left unpaired fade out where they stood.
+    void plan_position_animation(const std::string (&old_state)[8][8]);
+    void start_animation();
+    void cancel_animation();
+    bool animation_running() const { return m_animating && m_anim_progress < 1.0; }
     void board_layout(int width, int height, double& offset_x, double& offset_y, double& scaled) const;
     bool square_at(double x, double y, int& row, int& col) const;
     void select_square(int row, int col);
@@ -151,10 +164,18 @@ private:
         int to_vcol   = -1;
     };
 
+    // A piece that vanished between two positions: drawn at its old square while it fades out.
+    struct FadingPiece {
+        std::string code;
+        int vrow = -1;
+        int vcol = -1;
+    };
+
     // Animation state
     bool m_animating = false;
     double m_anim_progress = 0.0;
     std::vector<AnimatedPiece> m_anim_pieces;
+    std::vector<FadingPiece> m_anim_fadings;
     std::chrono::steady_clock::time_point m_anim_start;
     sigc::connection m_anim_connection;
 };

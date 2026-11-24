@@ -128,6 +128,9 @@ protected:
     void refresh_engine_cards();
     void update_move_list();
     void on_move_selected(MoveNode* node);
+    // One step back (-1) or forward (+1) through the move tree; shared by the move list and the
+    // evaluation plot, so Left/Right mean the same thing wherever the keyboard focus is.
+    void step_move(int delta);
     // A click on the curve: the board goes to the main-line position at that ply.
     void on_plot_ply_clicked(int ply);
     void on_engine_plot_toggled(const std::string& name, bool plotted);

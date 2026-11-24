@@ -34,30 +34,41 @@ Analyze tab embed it, and every move — a human click or an engine reply — re
 - **One move, one clock, 350 ms.** A 16 ms GLib timeout drives progress from a `steady_clock` start
   (elapsed time, not frame count), with smoothstep easing. Because progress is shared, a move that
   relocates two pieces still takes 350 ms — the tempo never depends on how many pieces moved.
+- **A position can also glide in from an arbitrary previous position.** `set_fen(fen, keep_evaluation,
+  animate)` is used by Analyze when the move list or the plot selects another ply. No move is known
+  there (the user may jump many plies), so the widget plans the transition with chessground's
+  `computePlan` (`src/anim.ts`): a piece that appeared takes the nearest vanished piece of the same
+  code as its origin, and the vanished pieces left unpaired fade out where they stood. This animates
+  several pieces at once for a jump, handles a capture by sliding the capturer onto the square while
+  the captured piece fades under it, and reproduces lichess's promotion behaviour — the pawn fades on
+  its origin square and the new piece appears on the last rank. `play_move()` still animates the known
+  move explicitly, so a promotion played on the board shows the pawn arriving first.
 - **Every piece a move relocates animates.** Castling is the only such move, and its UCI string names
   just the king, so the rook's squares are derived rather than parsed: `castling.h`'s
   `castling_rook_squares()` recognises a king travelling exactly two files and returns the rook's
   h→f (king-side) or a→d (queen-side) squares on the king's rank. This is exact because the logic
   library uses shakmaty with `CastlingMode::Standard`, so castling is always `e1g1`/`e1c1`/`e8g8`/`e8c8`.
   The rook animates only when the pre-move square really holds a rook.
-  - *Rejected:* deriving the animated pieces by diffing the pre- and post-move board states. It would
-    generalise to any two-piece move, but promotion breaks it (a pawn is removed and a queen added, so
-    piece codes never pair up) and it would need the UCI path as a fallback anyway — more machinery for
-    `CastlingMode::Chess960`, which this app does not use.
+  - *Rejected for `play_move`:* deriving the animated pieces by diffing the pre- and post-move board
+    states. Promotion would then fade the pawn instead of sliding it, and the known move is at hand
+    anyway. The position-to-position path above does use a diff, but only because it has no move to
+    use; its promotion fade is the same thing lichess shows when jumping plies.
   - King and rook slide in parallel and their paths cross near the f/d file, which is unavoidable; the
-    king is drawn last so it passes on top.
+    king is drawn last so it passes on top. The diff planner applies the same ordering.
   A move made by dragging is the exception: the piece is already under the pointer, so it is placed at once
   (`play_move(uci, false)`).
 - **A piece is never drawn twice mid-animation.** The static pass skips every animated destination
   square and the overlay pass draws those pieces at their interpolated positions; at progress 1.0 the
   overlay is dropped and the final state renders cleanly (so a promoted piece appears without flicker).
+  Vanished pieces that are fading are drawn before the current pieces, so a capturing piece covers them
+  as it arrives.
 - **The last-move highlight covers the whole move.** The moving piece's from/to squares, plus the
   rook's two squares when the move was a castle. Castling is re-detected here with the same helper,
   passing the piece now on the destination square: a finished castle leaves the king there, and no
   other move can (promotion never yields a king), so no extra per-move state is needed.
 - **Animation is cancellable and never outlives its position.** `set_fen()` and a `play_move()` that
-  interrupts an in-flight animation both disconnect the timer and clear the animated-piece list,
-  snapping to the final state; the destructor disconnects as well.
+  interrupts an in-flight animation both disconnect the timer, clear the animated and fading piece
+  lists, and snap to the final state; the destructor disconnects as well.
 - **`set_fen()` validates before it mutates, and reports it.** It returns `bool` and, when the FEN
   cannot be parsed into a legal position (`get_board_array` probe), returns `false` having changed
   nothing — not the FEN, the board state, the selection or the highlight. A successful load clears the

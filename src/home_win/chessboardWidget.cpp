@@ -30,6 +30,12 @@ constexpr double kDragThreshold = 4.0;
 // Room above and below the bar for its label, reserved only while the bar is shown.
 constexpr double kEvalLabelHeight = 18.0;
 
+// Two-character piece code from the logic library; an empty square arrives as "  ".
+bool is_piece_code(const std::string& code) {
+    return code.size() == 2 && !std::isspace(static_cast<unsigned char>(code[0])) &&
+           !std::isspace(static_cast<unsigned char>(code[1]));
+}
+
 // Score label in pawns from White's point of view, one decimal, with a sign (0.0 has none).
 std::string pawns_label(int white_centipawns) {
     if (white_centipawns == 0) return "0.0";
@@ -76,9 +82,7 @@ ChessboardWidget::ChessboardWidget() {
 }
 
 ChessboardWidget::~ChessboardWidget() {
-    if (m_anim_connection) {
-        m_anim_connection.disconnect();
-    }
+    cancel_animation();
     m_eval_anim_connection.disconnect();
 }
 
@@ -114,7 +118,7 @@ void ChessboardWidget::load_pieces() {
     }
 }
 
-bool ChessboardWidget::set_fen(const std::string& fen, bool keep_evaluation) {
+bool ChessboardWidget::set_fen(const std::string& fen, bool keep_evaluation, bool animate) {
     // Validate first: the Rust side aborts the process on a FEN it cannot parse,
     // so an unreadable one must never be stored or reach generate_valid_move.
     std::vector<uint8_t> probe(128);
@@ -122,12 +126,16 @@ bool ChessboardWidget::set_fen(const std::string& fen, bool keep_evaluation) {
         return false;
     }
 
-    // Cancel any ongoing animation
-    if (m_anim_connection) {
-        m_anim_connection.disconnect();
+    // The position the pieces are leaving. The animation plan is a diff between this
+    // and the new board, so it has to be taken before m_board_state is replaced.
+    std::string old_state[8][8];
+    for (int r = 0; r < 8; ++r) {
+        for (int c = 0; c < 8; ++c) {
+            old_state[r][c] = m_board_state[r][c];
+        }
     }
-    m_animating = false;
-    m_anim_pieces.clear();
+
+    cancel_animation();
 
     m_fen = fen;
     // This is the root of a new move history: every move from here is replayed to the
@@ -138,6 +146,11 @@ bool ChessboardWidget::set_fen(const std::string& fen, bool keep_evaluation) {
     // A new position has no last move: drop the previous one's highlight.
     m_uci_move_list.clear();
     if (!keep_evaluation) clear_evaluation();
+
+    if (animate) {
+        plan_position_animation(old_state);
+        start_animation();
+    }
     queue_draw();
 
     return true;
@@ -235,12 +248,7 @@ void ChessboardWidget::clear_selection() {
 }
 
 bool ChessboardWidget::play_move(const std::string& uci_move, bool animate) {
-    // Cancel any ongoing animation
-    if (m_anim_connection) {
-        m_anim_connection.disconnect();
-    }
-    m_animating = false;
-    m_anim_pieces.clear();
+    cancel_animation();
 
     // Capture pre-move board state so we know which piece is moving
     std::string old_state[8][8];
@@ -292,10 +300,7 @@ bool ChessboardWidget::play_move(const std::string& uci_move, bool animate) {
                 }
 
                 m_anim_pieces.push_back({moving_piece, from_vrow, from_vcol, to_vrow, to_vcol});
-                m_anim_progress  = 0.0;
-                m_animating      = true;
-                m_anim_start      = std::chrono::steady_clock::now();
-                m_anim_connection = Glib::signal_timeout().connect(sigc::mem_fun(*this, &ChessboardWidget::on_animate), 16); // ~60 FPS
+                start_animation();
             }
         }
 
@@ -306,26 +311,123 @@ bool ChessboardWidget::play_move(const std::string& uci_move, bool animate) {
     
 }
 
+bool ChessboardWidget::decode_fen_board(const std::string& fen, std::string (&board)[8][8]) {
+    std::vector<uint8_t> board_buffer(128);
+    if (get_board_array(fen.c_str(), board_buffer.data(), board_buffer.size()) != 0) {
+        return false;
+    }
+
+    for (int r = 0; r < 8; ++r) {
+        for (int c = 0; c < 8; ++c) {
+            const size_t idx = (r * 8 + c) * 2;
+            const char color = static_cast<char>(board_buffer[idx]);
+            const char role  = static_cast<char>(board_buffer[idx + 1]);
+            board[r][c] = std::string{color, role};
+        }
+    }
+    return true;
+}
+
 void ChessboardWidget::update_board_from_fen() {
     for (int r = 0; r < 8; ++r) {
         for (int c = 0; c < 8; ++c) {
-            m_board_state[r][c] = "";
+            m_board_state[r][c].clear();
         }
     }
-    
-    std::vector<uint8_t> board_buffer(128);
-    int32_t result = get_board_array(m_fen.c_str(), board_buffer.data(), board_buffer.size());
-    
-    if (result == 0) {
-        for (int r = 0; r < 8; ++r) {
-            for (int c = 0; c < 8; ++c) {
-                size_t idx = (r * 8 + c) * 2;
-                char color = static_cast<char>(board_buffer[idx]);
-                char role  = static_cast<char>(board_buffer[idx + 1]);
-                m_board_state[r][c] = std::string{color, role};
+    decode_fen_board(m_fen, m_board_state);
+}
+
+// Mirrors chessground's computePlan (src/anim.ts): pieces that stand on the same square in
+// both positions do not move; a piece that vanished is paired with the nearest new piece of
+// the same kind, so that pair slides; vanished pieces left unpaired fade out, and new pieces
+// with no partner (a promotion's queen, say) simply appear.
+void ChessboardWidget::plan_position_animation(const std::string (&old_state)[8][8]) {
+    std::string new_state[8][8];
+    if (!decode_fen_board(m_fen, new_state)) return;
+
+    struct Placed {
+        std::string code;
+        int row;
+        int col;
+    };
+    std::vector<Placed> vanished;
+    std::vector<Placed> appeared;
+
+    for (int r = 0; r < 8; ++r) {
+        for (int c = 0; c < 8; ++c) {
+            const std::string& before = old_state[r][c];
+            const std::string& after  = new_state[r][c];
+            const bool had = is_piece_code(before);
+            const bool has = is_piece_code(after);
+
+            if (has) {
+                if (had && before != after) {
+                    // A capture replaces one piece with another on the same square.
+                    vanished.push_back({before, r, c});
+                    appeared.push_back({after, r, c});
+                } else if (!had) {
+                    appeared.push_back({after, r, c});
+                }
+            } else if (had) {
+                vanished.push_back({before, r, c});
             }
         }
     }
+
+    // chessground's `closer`: the same kind of piece that disappeared nearest to the
+    // square this one now occupies is the one that moved there.
+    std::vector<bool> paired(vanished.size(), false);
+    for (const Placed& fresh : appeared) {
+        int best = -1;
+        long best_distance = 0;
+        for (size_t i = 0; i < vanished.size(); ++i) {
+            if (paired[i] || vanished[i].code != fresh.code) continue;
+            const long dr = vanished[i].row - fresh.row;
+            const long dc = vanished[i].col - fresh.col;
+            const long distance = dr * dr + dc * dc;
+            if (best < 0 || distance < best_distance) {
+                best = static_cast<int>(i);
+                best_distance = distance;
+            }
+        }
+        if (best < 0) continue; // no piece of this kind left: it simply appears
+
+        paired[best] = true;
+        auto [from_vrow, from_vcol] = visual_to_logical(vanished[best].row, vanished[best].col);
+        auto [to_vrow, to_vcol]     = visual_to_logical(fresh.row, fresh.col);
+        m_anim_pieces.push_back({fresh.code, from_vrow, from_vcol, to_vrow, to_vcol});
+    }
+
+    for (size_t i = 0; i < vanished.size(); ++i) {
+        if (paired[i]) continue;
+        auto [vrow, vcol] = visual_to_logical(vanished[i].row, vanished[i].col);
+        m_anim_fadings.push_back({vanished[i].code, vrow, vcol});
+    }
+
+    // A castle relocates the king and the rook together; the king is drawn last so it
+    // passes over the rook where their paths cross near the d/f file.
+    std::stable_partition(m_anim_pieces.begin(), m_anim_pieces.end(),
+        [](const AnimatedPiece& piece) {
+            return piece.code.size() != 2 || (piece.code[1] != 'K' && piece.code[1] != 'k');
+        });
+}
+
+void ChessboardWidget::start_animation() {
+    if (m_anim_pieces.empty() && m_anim_fadings.empty()) return;
+
+    m_anim_progress = 0.0;
+    m_animating = true;
+    m_anim_start = std::chrono::steady_clock::now();
+    m_anim_connection = Glib::signal_timeout().connect(
+        sigc::mem_fun(*this, &ChessboardWidget::on_animate), 16); // ~60 FPS
+}
+
+void ChessboardWidget::cancel_animation() {
+    m_anim_connection.disconnect();
+    m_animating = false;
+    m_anim_progress = 0.0;
+    m_anim_pieces.clear();
+    m_anim_fadings.clear();
 }
 
 std::string ChessboardWidget::logical_to_algebraic(int row, int col) const {
@@ -714,9 +816,34 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
         cr->restore();
     }
     
-    // 5. Draw Pieces
+    // 5. Pieces that vanished between the two positions fade out where they stood. They are
+    //    drawn under the current pieces, so the piece that takes a captured square covers them.
+    const bool sliding = animation_running();
+    double ease = 0.0;
+    if (sliding) {
+        // Smoothstep easing for a natural feel
+        ease = m_anim_progress;
+        ease = ease * ease * (3.0 - 2.0 * ease);
+    }
+    if (sliding) {
+        for (const auto& fading : m_anim_fadings) {
+            auto it = m_pieces.find(fading.code);
+            if (it == m_pieces.end() || !it->second) continue;
+
+            auto surface = it->second;
+            cr->save();
+            cr->translate(fading.vcol * sq_w, fading.vrow * sq_h);
+            cr->scale(sq_w / surface->get_width(), sq_h / surface->get_height());
+            cr->set_source(surface, 0, 0);
+            cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_BEST);
+            cr->paint_with_alpha(1.0 - ease);
+            cr->restore();
+        }
+    }
+
+    // 6. Draw Pieces
     // The destination square of every animated piece is skipped: those pieces are
-    // overlaid at their interpolated position in step 6 instead, which keeps a
+    // overlaid at their interpolated position in step 7 instead, which keeps a
     // piece from appearing on two squares at once.
     auto is_animated_destination = [this](int vr, int vc) {
         for (const auto& anim : m_anim_pieces) {
@@ -727,7 +854,7 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
 
     for (int vr = 0; vr < 8; ++vr) {
         for (int vc = 0; vc < 8; ++vc) {
-            if (m_animating && m_anim_progress < 1.0 && is_animated_destination(vr, vc)) {
+            if (sliding && is_animated_destination(vr, vc)) {
                 continue;
             }
 
@@ -750,13 +877,9 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
         }
     }
 
-    // 6. Draw the animated pieces at their interpolated positions, in stored
+    // 7. Draw the animated pieces at their interpolated positions, in stored
     // order so the king of a castle lands on top of the rook it crosses.
-    if (m_animating && m_anim_progress < 1.0) {
-        // Smoothstep easing for a natural feel
-        double t = m_anim_progress;
-        t = t * t * (3.0 - 2.0 * t);
-
+    if (sliding) {
         for (const auto& anim : m_anim_pieces) {
             if (anim.code.empty()) continue;
 
@@ -764,8 +887,8 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
             if (it == m_pieces.end() || !it->second) continue;
 
             auto surface = it->second;
-            double interp_vrow = anim.from_vrow + (anim.to_vrow - anim.from_vrow) * t;
-            double interp_vcol = anim.from_vcol + (anim.to_vcol - anim.from_vcol) * t;
+            double interp_vrow = anim.from_vrow + (anim.to_vrow - anim.from_vrow) * ease;
+            double interp_vcol = anim.from_vcol + (anim.to_vcol - anim.from_vcol) * ease;
 
             cr->save();
             cr->translate(interp_vcol * sq_w, interp_vrow * sq_h);

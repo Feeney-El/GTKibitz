@@ -31,7 +31,13 @@ MoveListView::MoveListView() {
     add_overlay(m_rules);
 
     auto click = Gtk::GestureClick::create();
-    click->signal_pressed().connect([this](int, double x, double y) {
+    // Capture phase, and claim the sequence on press: the text view's own selection
+    // gestures must never see it, or a click that drifts a few pixels starts dragging a
+    // text selection across the move list. Claiming does not affect the keys (the view
+    // still takes focus) and the wheel is not a gesture sequence.
+    click->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
+    click->signal_pressed().connect([this, click](int, double x, double y) {
+        click->set_state(Gtk::EventSequenceState::CLAIMED);
         if (MoveNode* node = node_at(x, y)) {
             m_text.grab_focus();
             Glib::signal_idle().connect_once([this, node]() { m_signal_node_selected.emit(node); });
@@ -147,25 +153,13 @@ MoveNode* MoveListView::node_at(double x, double y) {
     return nullptr;
 }
 
-// The moves are the only places Left and Right can go, so the loaded position — the tree's root,
-// which the list never writes — is not reachable: Left on the first move selects nothing.
+// The owner of the move tree applies the step, so the plot's Left/Right can take exactly the same
+// path. The loaded position — the tree's root, which the list never writes — is not reachable: Left
+// on the first move selects nothing. The keys are consumed either way, so the read-only text view's
+// cursor never moves.
 bool MoveListView::on_key_pressed(guint keyval) {
     if (keyval != GDK_KEY_Left && keyval != GDK_KEY_Right) return false;
-    if (!m_current) return true;
-
-    MoveNode* next = nullptr;
-    if (keyval == GDK_KEY_Left) {
-        MoveNode* parent = m_current->parent;
-        if (parent && parent->ply > 0) next = parent;
-    } else if (!m_current->children.empty()) {
-        next = m_current->children.front().get();
-    }
-
-    if (next) {
-        m_signal_node_selected.emit(next);
-        // The selection rebuilds the buffer, so the scroll runs once that has happened.
-        Glib::signal_idle().connect_once(sigc::mem_fun(*this, &MoveListView::scroll_to_current));
-    }
+    if (m_current) m_step_requested.emit(keyval == GDK_KEY_Left ? -1 : 1);
     return true;
 }
 

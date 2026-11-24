@@ -120,7 +120,9 @@ pasted PGN is read into the same move tree.
 - **Point picking.** Moving the pointer near a scored ply (within 12 px of its x) draws a thin vertical
   guide across the plot and rings that ply's point on each curve; the pointer becomes a hand. Clicking
   moves the board to that ply on the main line, as the move tree's main line numbers its plies, and
-  the curve is unchanged. Ply 0 is the loaded position.
+  the curve is unchanged. Ply 0 is the loaded position. A click anywhere in the chart also gives it
+  keyboard focus, and **Left/Right** then step to the previous/next move exactly as they do in the
+  move list, which scrolls to follow. A blue focus ring shows while the chart holds the keyboard.
 - **Selected ply.** A solid dark vertical line marks the ply of the move selected in the move list, and
   moves with every selection change. The axis extends to that ply, so the line shows even past the last
   score.
@@ -141,8 +143,10 @@ pasted PGN is read into the same move tree.
   reset by a FEN load and replaced by a PGN load.
 - **Move list.** A read-only text box. Each line of moves is a paragraph ("1. e4 e5"), and each
   alternative to a move is a paragraph indented two characters, with a grey rule at its left; the main
-  line continues in a new paragraph below it. A click on a move selects its position: the board shows it
-  and the engines analyse it. The selected move is bold on the board's last-move green. The text box
+  line continues in a new paragraph below it. A click on a move selects its position: the board shows it,
+  gliding from the position that was selected before (chessground's position diff), and the engines
+  analyse it. A jump of several plies therefore animates every piece that changed, as lichess does;
+  loading a FEN or a PGN still snaps directly to its position. The selected move is bold on the board's last-move green. The text box
   takes all the height below the PGN paste box, so it is only scrolled once it holds more lines than that
   space.
   - **Keyboard.** A click on a move focuses the box; **Left** then selects the move before the current
@@ -150,7 +154,13 @@ pasted PGN is read into the same move tree.
     the first move — the loaded position is the tree's root, which the list never writes as a move, so
     the keyboard cannot reach it — and Right stops at the end of the line. Both keys are consumed even
     there, so the read-only box's cursor never moves. A keyboard-selected move is scrolled into view;
-    a clicked one already is.
+    a clicked one already is. The keys only emit a step request; `AnalyzeTab::step_move()` owns the
+    tree navigation, and the evaluation plot's Left/Right call the same place, so both surfaces move
+    the position identically.
+  - **The text is not selectable with the mouse.** The list claims the press on a capture-phase
+    `GtkGestureClick` before `GtkTextView`'s own selection gestures see it, so clicking a move and
+    drifting the pointer does not smear a text selection across the list. The view still takes focus
+    for Left/Right; the wheel is not part of a gesture sequence and still scrolls.
   - *Rejected:* a grid of buttons (a FlowBox of chips). Its padding made every turn about 30 px apart,
     against roughly 18 px for text, and its rows could not wrap with the indent.
   - *Rejected:* putting the engine card under the board or above the inputs. The card's score and the

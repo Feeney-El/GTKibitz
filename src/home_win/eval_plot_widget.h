@@ -1,6 +1,7 @@
 #pragma once
 
 #include <gdkmm/rgba.h>
+#include <gdkmm/enums.h>
 #include <sigc++/sigc++.h>
 #include <gtkmm/drawingarea.h>
 #include <cairomm/cairomm.h>
@@ -30,6 +31,10 @@ public:
     // Emitted when the user clicks the chart near a scored ply; carries that ply.
     sigc::signal<void(int)>& signal_ply_clicked() { return m_ply_clicked; }
 
+    // Emitted by Left/Right while the chart has keyboard focus: -1 steps back, +1 steps forward.
+    // The Analyze tab applies it to the move tree, exactly as it does for the move list.
+    sigc::signal<void(int)>& signal_step_requested() { return m_step_requested; }
+
 private:
     // Where the last draw put the axes, so pointer positions map back to plies.
     struct Layout {
@@ -42,6 +47,10 @@ private:
     void on_motion(double x, double y);
     void on_leave();
     void on_pressed(int n_press, double x, double y);
+    // Left/Right while focused; returns true so they never fall through to a container.
+    bool on_key_pressed(guint keyval, guint keycode, Gdk::ModifierType state);
+    void on_focus_enter();
+    void on_focus_leave();
     // The scored ply nearest the pointer's x, or -1 when none is close enough.
     int ply_at(double x, double y) const;
     double x_of_ply(int ply) const;
@@ -51,5 +60,8 @@ private:
     Layout m_layout;
     int m_hover_ply = -1;
     int m_current_ply = -1;
+    // Drawn as a ring while the chart owns the keyboard, so Left/Right have a visible target.
+    bool m_has_focus = false;
     sigc::signal<void(int)> m_ply_clicked;
+    sigc::signal<void(int)> m_step_requested;
 };

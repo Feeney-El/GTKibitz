@@ -7,6 +7,9 @@
 #include <string>
 
 #include <gdkmm/cursor.h>
+#include <gdk/gdkkeysyms.h>
+#include <gtkmm/eventcontrollerfocus.h>
+#include <gtkmm/eventcontrollerkey.h>
 #include <gtkmm/eventcontrollermotion.h>
 #include <gtkmm/gestureclick.h>
 
@@ -36,6 +39,10 @@ void plot_message(const Cairo::RefPtr<Cairo::Context>& cr, const std::string& te
 
 EvalPlotWidget::EvalPlotWidget() {
     set_size_request(-1, 180);
+    // The chart is a board control too: once it has focus, Left/Right step through the game like
+    // the move list. It is not a text view, so it needs focusability explicitly.
+    set_focusable(true);
+    set_tooltip_text("Click a scored ply to show it · ←/→ steps through the game");
     set_draw_func(sigc::mem_fun(*this, &EvalPlotWidget::on_draw));
 
     auto motion = Gtk::EventControllerMotion::create();
@@ -46,6 +53,16 @@ EvalPlotWidget::EvalPlotWidget() {
     auto click = Gtk::GestureClick::create();
     click->signal_pressed().connect(sigc::mem_fun(*this, &EvalPlotWidget::on_pressed));
     add_controller(click);
+
+    auto keys = Gtk::EventControllerKey::create();
+    keys->signal_key_pressed().connect(
+        sigc::mem_fun(*this, &EvalPlotWidget::on_key_pressed), false);
+    add_controller(keys);
+
+    auto focus = Gtk::EventControllerFocus::create();
+    focus->signal_enter().connect(sigc::mem_fun(*this, &EvalPlotWidget::on_focus_enter));
+    focus->signal_leave().connect(sigc::mem_fun(*this, &EvalPlotWidget::on_focus_leave));
+    add_controller(focus);
 }
 
 void EvalPlotWidget::set_current_ply(int ply) {
@@ -100,8 +117,27 @@ void EvalPlotWidget::on_leave() {
 }
 
 void EvalPlotWidget::on_pressed(int, double x, double y) {
+    // A press anywhere in the chart focuses it, so the arrow keys work right after a click even
+    // when the click did not land on a scored ply.
+    grab_focus();
     const int ply = ply_at(x, y);
     if (ply >= 0) m_ply_clicked.emit(ply);
+}
+
+bool EvalPlotWidget::on_key_pressed(guint keyval, guint, Gdk::ModifierType) {
+    if (keyval != GDK_KEY_Left && keyval != GDK_KEY_Right) return false;
+    m_step_requested.emit(keyval == GDK_KEY_Left ? -1 : 1);
+    return true;
+}
+
+void EvalPlotWidget::on_focus_enter() {
+    m_has_focus = true;
+    queue_draw();
+}
+
+void EvalPlotWidget::on_focus_leave() {
+    m_has_focus = false;
+    queue_draw();
 }
 
 void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height) {
@@ -110,6 +146,14 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
 
     cr->set_source_rgb(1.0, 1.0, 1.0);
     cr->paint();
+
+    // Focus ring at the edge, away from the axes' margins, so it survives the early returns below.
+    if (m_has_focus) {
+        cr->set_source_rgba(0.10, 0.45, 0.91, 0.9);
+        cr->set_line_width(2.0);
+        cr->rectangle(1.0, 1.0, width - 2.0, height - 2.0);
+        cr->stroke();
+    }
 
     const double left = 44.0, right = 12.0, top = 14.0, bottom = 22.0;
     const double plot_w = width - left - right;

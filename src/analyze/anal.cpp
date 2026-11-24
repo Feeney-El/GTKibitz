@@ -355,6 +355,9 @@ AnalyzeTab::AnalyzeTab() {
         sigc::mem_fun(*this, &AnalyzeTab::on_board_move_played));
     m_eval_dispatcher.connect(sigc::mem_fun(*this, &AnalyzeTab::on_evaluation_finished));
     m_eval_plot.signal_ply_clicked().connect(sigc::mem_fun(*this, &AnalyzeTab::on_plot_ply_clicked));
+    // Both surfaces ask the tab to move; the tab owns the tree and the list's scroll position.
+    m_moves_view.signal_step_requested().connect(sigc::mem_fun(*this, &AnalyzeTab::step_move));
+    m_eval_plot.signal_step_requested().connect(sigc::mem_fun(*this, &AnalyzeTab::step_move));
 
     m_eval_status.set_text("Start an engine to evaluate this position.");
 
@@ -814,9 +817,28 @@ void AnalyzeTab::on_move_selected(MoveNode* node) {
     m_current = node;
     m_ply = node->ply;
     // Moving through the line keeps the bar where it was; the next score glides it to the new value.
-    m_board_analyze.set_fen(node->fen, true);
+    // The board glides too: it pairs the pieces of the two positions, so stepping through the list
+    // (or jumping to a plotted ply) slides the piece that moved instead of snapping the position.
+    m_board_analyze.set_fen(node->fen, true, true);
     update_move_list();
     request_evaluation_all();
+}
+
+// The tree decides the neighbour: the parent (but never the loaded position, which the list does not
+// write as a move) or the first child, the main line. Called from the move list's keys and the plot's.
+void AnalyzeTab::step_move(int delta) {
+    MoveNode* next = nullptr;
+    if (delta < 0) {
+        MoveNode* parent = m_current ? m_current->parent : nullptr;
+        if (parent && parent->ply > 0) next = parent;
+    } else if (m_current && !m_current->children.empty()) {
+        next = m_current->children.front().get();
+    }
+    if (!next) return;
+
+    on_move_selected(next);
+    // The list rebuilds its buffer inside on_move_selected; reveal the new move once that is done.
+    Glib::signal_idle().connect_once(sigc::mem_fun(m_moves_view, &MoveListView::scroll_to_current));
 }
 
 // Replaces the position being analysed for every running engine. A search already running is
