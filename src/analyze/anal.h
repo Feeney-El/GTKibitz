@@ -62,14 +62,15 @@ struct EngineRun {
     std::condition_variable cv;
     bool stop = false;
     bool searching = false;
-    bool has_result = false;
     // Set when `stop` is sent to cut a search short, so its bestmove posts no score: the search it
     // was replaced by is already queued.
     bool cut_short = false;
     // What this engine still owes, in order: the live position, or one entry per ply of a walk.
     // Only the worker pops it; the GUI thread replaces it under `mutex`.
     std::deque<EvalRequest> queue;
-    EvalResult result;
+    // Scored answers the worker has posted and the GUI has not drained yet, oldest first. A queue,
+    // not a slot: a walk counts every ply, and a fast engine can post the next one before the GUI runs.
+    std::deque<EvalResult> results;
 
     // The whole-game walk in progress. `walk_total` is 0 when there is none, which is also what
     // tells a position change to leave a walking engine alone. The id separates walks, so a result

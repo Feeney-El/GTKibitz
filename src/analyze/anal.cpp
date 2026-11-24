@@ -677,7 +677,7 @@ void AnalyzeTab::start_run(EngineRun& run, bool queue_live) {
         std::lock_guard<std::mutex> lock(run.mutex);
         run.stop = false;
         run.cut_short = false;
-        run.has_result = false;
+        run.results.clear();
         run.queue.clear();
         run.walk_total = 0;
         run.walk_done = 0;
@@ -714,7 +714,7 @@ void AnalyzeTab::stop_run(EngineRun& run) {
     run.engine = nullptr;
     {
         std::lock_guard<std::mutex> lock(run.mutex);
-        run.has_result = false;
+        run.results.clear();
         run.searching = false;
     }
     run.has_score = false;
@@ -896,13 +896,13 @@ void AnalyzeTab::stream_search(EngineRun& run, const EvalRequest& request) {
             if (!request.walk && posted) return;
 
             if (has_line) {
-                run.result = last_line;
+                run.results.push_back(last_line);
             } else {
-                run.result = EvalResult{request.fen, request.ply, false, 0, 0};
-                run.result.walk = request.walk;
-                run.result.walk_id = request.walk_id;
+                EvalResult empty{request.fen, request.ply, false, 0, 0};
+                empty.walk = request.walk;
+                empty.walk_id = request.walk_id;
+                run.results.push_back(empty);
             }
-            run.has_result = true;
             m_eval_dispatcher.emit();
             return;
         }
@@ -923,8 +923,7 @@ void AnalyzeTab::stream_search(EngineRun& run, const EvalRequest& request) {
         posted = true;
         {
             std::lock_guard<std::mutex> lock(run.mutex);
-            run.result = result;
-            run.has_result = true;
+            run.results.push_back(result);
         }
         m_eval_dispatcher.emit();
     }
@@ -938,52 +937,53 @@ void AnalyzeTab::on_evaluation_finished() {
 
     for (auto& entry : m_runs) {
         EngineRun& run = *entry;
-        EvalResult result;
+        // Every result the worker posted since the last drain, oldest first: a walk counts each one.
+        std::deque<EvalResult> results;
         {
             std::lock_guard<std::mutex> lock(run.mutex);
-            if (!run.has_result) continue;
-            result = run.result;
-            run.has_result = false;
+            results.swap(run.results);
         }
 
-        // The engine was stopped while a result was queued.
+        // The engine was stopped while results were queued.
         if (!run.engine) continue;
 
-        const bool on_board = result.fen == m_board_analyze.get_fen() && result.ply == m_ply;
-        // A walk's result belongs to a position the board may have left, so it never goes stale: it
-        // is for the curve. Only a live result the board has moved off is dropped.
-        if (!result.walk && !on_board) continue;
+        for (const EvalResult& result : results) {
+            const bool on_board = result.fen == m_board_analyze.get_fen() && result.ply == m_ply;
+            // A walk's result belongs to a position the board may have left, so it never goes stale: it
+            // is for the curve. Only a live result the board has moved off is dropped.
+            if (!result.walk && !on_board) continue;
 
-        if (result.walk && run.walk_total > 0 && result.walk_id == run.walk_id) {
-            ++run.walk_done;
-            run.card->set_status("Analysing " + std::to_string(run.walk_done) + "/" +
-                                 std::to_string(run.walk_total) + " positions");
-            if (run.walk_done >= run.walk_total) walks_done.push_back(&run);
-        }
+            if (result.walk && run.walk_total > 0 && result.walk_id == run.walk_id) {
+                ++run.walk_done;
+                run.card->set_status("Analysing " + std::to_string(run.walk_done) + "/" +
+                                     std::to_string(run.walk_total) + " positions");
+                if (run.walk_done >= run.walk_total) walks_done.push_back(&run);
+            }
 
-        if (!result.ok) {
-            if (!result.walk) run.card->set_status("Running · no score yet");
-            continue;
-        }
+            if (!result.ok) {
+                if (!result.walk) run.card->set_status("Running · no score yet");
+                continue;
+            }
 
-        // The curve: the last score per ply, kept whether or not this engine is plotted.
-        run.eval_by_ply[result.ply] = result.white_centipawns;
-        if (run.plotted) plot_changed = true;
+            // The curve: the last score per ply, kept whether or not this engine is plotted.
+            run.eval_by_ply[result.ply] = result.white_centipawns;
+            if (run.plotted) plot_changed = true;
 
-        // The bar, the arrow and the status line follow the position on the board only.
-        if (!on_board) continue;
+            // The bar, the arrow and the status line follow the position on the board only.
+            if (!on_board) continue;
 
-        if (!result.best_move.empty()) run.best_move = result.best_move;
-        run.has_score = true;
-        run.depth = result.depth;
-        run.white_centipawns = result.white_centipawns;
-        run.mate = result.mate;
-        run.mate_moves = result.mate_moves;
-        run.card->set_status("Running · depth " + std::to_string(result.depth) +
-                             (result.best_move.empty() ? "" : " · " + result.best_move));
-        if (!have_primary) {
-            primary = result;
-            have_primary = true;
+            if (!result.best_move.empty()) run.best_move = result.best_move;
+            run.has_score = true;
+            run.depth = result.depth;
+            run.white_centipawns = result.white_centipawns;
+            run.mate = result.mate;
+            run.mate_moves = result.mate_moves;
+            run.card->set_status("Running · depth " + std::to_string(result.depth) +
+                                 (result.best_move.empty() ? "" : " · " + result.best_move));
+            if (!have_primary) {
+                primary = result;
+                have_primary = true;
+            }
         }
     }
 
