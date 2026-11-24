@@ -3,6 +3,31 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Mutex;
 use std::thread;
+use std::time::{Duration, Instant};
+
+// How long an engine has to exit after `quit` before it is killed.
+const QUIT_GRACE: Duration = Duration::from_millis(1000);
+
+#[cfg(unix)]
+extern "C" {
+    fn signal(signum: i32, handler: usize) -> usize;
+}
+
+// Writing to an engine that has already exited must return an error. Rust's runtime ignores
+// SIGPIPE for ordinary Rust programs, but this crate is linked into C++ and that setup never
+// runs, so the write would kill the whole application instead.
+#[cfg(unix)]
+fn ignore_sigpipe() {
+    const SIGPIPE: i32 = 13;
+    const SIG_IGN: usize = 1;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        signal(SIGPIPE, SIG_IGN);
+    });
+}
+
+#[cfg(not(unix))]
+fn ignore_sigpipe() {}
 
 
 use std::ffi::{CStr,CString};
@@ -21,6 +46,7 @@ pub struct ChessEngine {
 impl ChessEngine {
 
     pub fn create(path: &str) -> std::io::Result<Self> {
+        ignore_sigpipe();
 
         let mut child = Command::new(path)
             .stdin(Stdio::piped())
@@ -70,28 +96,35 @@ impl ChessEngine {
         Ok(())
     }
 
+    /// Shuts the engine down and reaps its process. Never waits on the engine's own
+    /// schedule: an engine busy in a search may ignore `quit` until the search ends,
+    /// which can be minutes at high depth.
     pub fn close(&self) -> std::io::Result<()> {
-        // 1. The Polite Request: Tell the engine to quit via UCI protocol
+        // 1. Stop any running search (it answers with a bestmove at once; the reader
+        //    thread drops that line when nobody is waiting for it), then ask it to quit.
+        let _ = self.send("stop");
         let _ = self.send("quit");
 
+        // 2. Reap it if it leaves within the grace period. The lock is only held while
+        //    polling, so a concurrent kill() is never blocked for long.
         let mut process = self.process.lock().unwrap();
-
-        // 2. The Reap: Wait for the engine process to exit naturally
-        // This blocks until the child process finishes and cleans up OS resources.
-        match process.wait() {
-            Ok(status) => {
-                println!("Engine exited cleanly with status: {}", status);
-                Ok(())
+        let deadline = Instant::now() + QUIT_GRACE;
+        loop {
+            if let Some(status) = process.try_wait()? {
+                println!("Engine exited with status: {}", status);
+                return Ok(());
             }
-            Err(_) => {
-                // 3. The Forceful End: If waiting fails, forcefully kill the process
-                println!("Engine did not exit cleanly. Forcing shutdown...");
-                process.kill()?;
-                
-                // Always call wait() after kill() to clean up the zombie process
-                process.wait().map(|_| ())
+            if Instant::now() >= deadline {
+                break;
             }
+            thread::sleep(Duration::from_millis(10));
         }
+
+        // 3. It ignored quit. Kill it: this also closes its output, which ends any read
+        //    still waiting for a bestmove. Then reap it.
+        println!("Engine did not exit within {:?} of quit. Killing it.", QUIT_GRACE);
+        let _ = process.kill();
+        process.wait().map(|_| ())
     }
 
     pub fn kill(&self) {

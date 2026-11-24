@@ -1,6 +1,10 @@
 #include "anal.h"
 #include "chess_logic_rs.h"
+#include "color_utils.h"
 #include "src/engines/engine_probe.h"
+#include "src/home_win/position_command.h"
+#include "move_list_view.h"
+#include "pgn.h"
 #include <gtk/gtk.h>
 
 #include <algorithm>
@@ -12,30 +16,8 @@ namespace {
 
 constexpr int kMateCp = 1000;
 
-// Numbered SAN for the moves from `start_fen`: "1. e4 e5 2. Nf3", or "1... e5" when Black moves
-// first from the loaded position.
-std::string format_movetext(const std::string& start_fen, const std::vector<std::string>& sans) {
-    std::istringstream in(start_fen);
-    std::string board, side, castling, en_passant, halfmove;
-    int number = 1;
-    in >> board >> side >> castling >> en_passant >> halfmove >> number;
-    bool white_moves = side != "b";
-
-    std::string text;
-    for (size_t i = 0; i < sans.size(); ++i) {
-        if (!text.empty()) text += ' ';
-        if (white_moves) {
-            text += std::to_string(number) + ". " + sans[i];
-        } else if (i == 0) {
-            text += std::to_string(number) + "... " + sans[i];
-        } else {
-            text += sans[i];
-        }
-        if (!white_moves) ++number;
-        white_moves = !white_moves;
-    }
-    return text;
-}
+// Evaluation's Configured command fallback fills `{depth}` with the same depth used by Play.
+constexpr int kWalkDepth = 15;
 
 std::string trimmed(const Glib::ustring& text) {
     std::string s = text.raw();
@@ -97,6 +79,54 @@ std::string pawns_text(int white_cp) {
     return out.str();
 }
 
+int live_limit_index(SearchLimitMode mode) {
+    switch (mode) {
+    case SearchLimitMode::Unlimited: return 0;
+    case SearchLimitMode::Depth: return 1;
+    case SearchLimitMode::Nodes: return 2;
+    case SearchLimitMode::Time: return 3;
+    default: return 0;
+    }
+}
+
+SearchLimitMode live_limit_mode(int index) {
+    switch (index) {
+    case 1: return SearchLimitMode::Depth;
+    case 2: return SearchLimitMode::Nodes;
+    case 3: return SearchLimitMode::Time;
+    default: return SearchLimitMode::Unlimited;
+    }
+}
+
+int evaluation_limit_index(SearchLimitMode mode) {
+    switch (mode) {
+    case SearchLimitMode::Depth: return 1;
+    case SearchLimitMode::Nodes: return 2;
+    case SearchLimitMode::Time: return 3;
+    default: return 0;
+    }
+}
+
+SearchLimitMode evaluation_limit_mode(int index) {
+    switch (index) {
+    case 1: return SearchLimitMode::Depth;
+    case 2: return SearchLimitMode::Nodes;
+    case 3: return SearchLimitMode::Time;
+    default: return SearchLimitMode::EngineDefault;
+    }
+}
+
+std::string go_command(const SearchLimit& limit) {
+    switch (limit.mode) {
+    case SearchLimitMode::Depth: return "go depth " + std::to_string(limit.value);
+    case SearchLimitMode::Nodes: return "go nodes " + std::to_string(limit.value);
+    case SearchLimitMode::Time: return "go movetime " + std::to_string(limit.value);
+    case SearchLimitMode::Unlimited: return "go infinite";
+    case SearchLimitMode::EngineDefault: break;
+    }
+    return "go infinite";
+}
+
 } // namespace
 
 AnalyzeTab::AnalyzeTab() {
@@ -120,8 +150,7 @@ AnalyzeTab::AnalyzeTab() {
     m_fen_status.set_use_markup(true);
 
     // -------------------------------------------------------------
-    // PGN input: text area only. Loading a game is not implemented yet, so the
-    // button is disabled rather than silently doing nothing.
+    // PGN input: a text area, and the Load button builds the move tree from it.
     // -------------------------------------------------------------
     m_pgn_label.set_text("PGN");
     m_pgn_label.set_xalign(0.0);
@@ -148,14 +177,19 @@ AnalyzeTab::AnalyzeTab() {
     m_pgn_scrolled.set_hexpand(true);
 
     m_pgn_button.set_halign(Gtk::Align::START);
-    m_pgn_button.set_sensitive(false);
-    m_pgn_button.set_tooltip_text("Loading a game from PGN is not implemented yet");
+    m_pgn_button.signal_clicked().connect(sigc::mem_fun(*this, &AnalyzeTab::on_load_pgn));
+
+    m_pgn_status.set_xalign(0.0);
+    m_pgn_status.set_wrap(true);
+    m_pgn_status.set_use_markup(true);
 
     // -------------------------------------------------------------
     // Evaluation status and plot, below the inputs.
     // -------------------------------------------------------------
     m_eval_status.set_xalign(0.0);
     m_eval_status.set_wrap(true);
+    m_plot_legend.set_xalign(0.0);
+    m_plot_legend.set_visible(false);
     m_eval_plot.set_vexpand(true);
 
     // -------------------------------------------------------------
@@ -176,18 +210,18 @@ AnalyzeTab::AnalyzeTab() {
     m_input_region.append(m_pgn_label);
     m_input_region.append(m_pgn_scrolled);
     m_input_region.append(m_pgn_button);
+    m_input_region.append(m_pgn_status);
 
     m_moves_title.set_markup("<b>Moves</b>");
     m_moves_title.set_xalign(0.0);
-    m_moves_label.set_xalign(0.0);
-    m_moves_label.set_yalign(0.0);
-    m_moves_label.set_wrap(true);
-    m_moves_label.set_wrap_mode(Pango::WrapMode::WORD_CHAR);
-    m_moves_label.set_selectable(true);
-    m_moves_label.set_margin(6);
-    m_moves_scrolled.set_child(m_moves_label);
+    m_moves_view.set_margin(6);
+    m_moves_view.signal_node_selected().connect(sigc::mem_fun(*this, &AnalyzeTab::on_move_selected));
+    m_moves_scrolled.set_child(m_moves_view);
     m_moves_scrolled.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
-    m_moves_scrolled.set_size_request(-1, 120);
+    // Takes all the height below the PGN input. The floor only keeps it visible in a very short
+    // window; it no longer caps the list at a fixed number of rows.
+    m_moves_scrolled.set_vexpand(true);
+    m_moves_scrolled.set_size_request(-1, 60);
     m_input_region.append(m_moves_title);
     m_input_region.append(m_moves_scrolled);
 
@@ -199,8 +233,63 @@ AnalyzeTab::AnalyzeTab() {
     m_engine_scrolled.set_propagate_natural_height(true);
     m_engine_region.append(m_engine_scrolled);
 
+    // -------------------------------------------------------------
+    // Per-engine search settings dialog.
+    // -------------------------------------------------------------
+    m_settings_window.set_title("Engine analysis settings");
+    m_settings_window.set_default_size(460, 170);
+    m_settings_window.set_resizable(false);
+    m_settings_window.set_modal(true);
+    m_settings_window.set_hide_on_close(true);
+    m_settings_body.set_margin(12);
+    m_settings_engine_label.set_xalign(0.0);
+    m_live_limit_label.set_xalign(0.0);
+    m_live_limit_label.set_hexpand(true);
+    m_live_limit_mode.append("Unlimited");
+    m_live_limit_mode.append("Depth");
+    m_live_limit_mode.append("Nodes");
+    m_live_limit_mode.append("Time (ms)");
+    m_live_limit_value.set_range(1, 1000000000);
+    m_live_limit_value.set_increments(1, 100);
+    m_live_limit_value.set_digits(0);
+    m_live_limit_value.set_numeric(true);
+    m_live_limit_row.append(m_live_limit_label);
+    m_live_limit_row.append(m_live_limit_mode);
+    m_live_limit_row.append(m_live_limit_value);
+
+    m_evaluation_limit_label.set_xalign(0.0);
+    m_evaluation_limit_label.set_hexpand(true);
+    m_evaluation_limit_mode.append("Configured command");
+    m_evaluation_limit_mode.append("Depth");
+    m_evaluation_limit_mode.append("Nodes");
+    m_evaluation_limit_mode.append("Time (ms)");
+    m_evaluation_limit_value.set_range(1, 1000000000);
+    m_evaluation_limit_value.set_increments(1, 100);
+    m_evaluation_limit_value.set_digits(0);
+    m_evaluation_limit_value.set_numeric(true);
+    m_evaluation_limit_row.append(m_evaluation_limit_label);
+    m_evaluation_limit_row.append(m_evaluation_limit_mode);
+    m_evaluation_limit_row.append(m_evaluation_limit_value);
+
+    m_settings_error.set_xalign(0.0);
+    m_settings_error.set_wrap(true);
+    m_settings_buttons.set_halign(Gtk::Align::END);
+    m_settings_buttons.append(m_settings_cancel);
+    m_settings_buttons.append(m_settings_save);
+    m_settings_body.append(m_settings_engine_label);
+    m_settings_body.append(m_live_limit_row);
+    m_settings_body.append(m_evaluation_limit_row);
+    m_settings_body.append(m_settings_error);
+    m_settings_body.append(m_settings_buttons);
+    m_settings_window.set_child(m_settings_body);
+    m_live_limit_mode.signal_changed().connect(sigc::mem_fun(*this, &AnalyzeTab::on_settings_limit_changed));
+    m_evaluation_limit_mode.signal_changed().connect(sigc::mem_fun(*this, &AnalyzeTab::on_settings_limit_changed));
+    m_settings_cancel.signal_clicked().connect(sigc::mem_fun(*this, &AnalyzeTab::on_settings_cancelled));
+    m_settings_save.signal_clicked().connect(sigc::mem_fun(*this, &AnalyzeTab::on_settings_saved));
+
     m_plot_region.set_size_request(260, 100);
     m_plot_region.append(m_eval_status);
+    m_plot_region.append(m_plot_legend);
     m_plot_region.append(m_eval_plot);
 
     m_right_split.set_start_child(m_engine_region);
@@ -255,8 +344,8 @@ AnalyzeTab::AnalyzeTab() {
     refresh_engine_cards();
     AppConfig::instance().signal_engines_changed().connect(sigc::mem_fun(*this, &AnalyzeTab::refresh_engine_cards));
     AppConfig::instance().signal_engine_colors_changed().connect(sigc::mem_fun(*this, &AnalyzeTab::on_engine_colors_changed));
-    m_moves_start_fen = m_board_analyze.get_fen();
-    m_moves_last_fen = m_moves_start_fen;
+    m_tree.reset(m_board_analyze.get_fen());
+    m_current = m_tree.root();
     update_move_list();
 }
 
@@ -295,6 +384,10 @@ void AnalyzeTab::refresh_engine_cards() {
         const bool still_imported = std::any_of(engines.begin(), engines.end(),
             [&run](const EngineEntry& e) { return e.name == run.name; });
         if (still_imported) continue;
+        if (m_settings_run == &run) {
+            m_settings_window.hide();
+            m_settings_run = nullptr;
+        }
         stop_run(run);
         m_engine_list.remove(*run.card);
         m_runs.erase(m_runs.begin() + i);
@@ -312,6 +405,10 @@ void AnalyzeTab::refresh_engine_cards() {
                 sigc::mem_fun(*this, &AnalyzeTab::on_engine_toggled));
             fresh->card->signal_color_changed().connect(
                 sigc::mem_fun(*this, &AnalyzeTab::on_engine_color_changed));
+            fresh->card->signal_plot_toggled().connect(
+                sigc::mem_fun(*this, &AnalyzeTab::on_engine_plot_toggled));
+            fresh->card->signal_settings_requested().connect(
+                sigc::mem_fun(*this, &AnalyzeTab::on_engine_settings_requested));
             m_engine_list.append(*fresh->card);
             m_runs.push_back(std::move(fresh));
         } else {
@@ -321,6 +418,7 @@ void AnalyzeTab::refresh_engine_cards() {
         }
     }
     refresh_arrows();
+    rebuild_plot(); // drops the curve of an engine that was deleted in Setup
     update_eval_status();
 }
 
@@ -329,6 +427,67 @@ void AnalyzeTab::on_engine_toggled(const std::string& name) {
     if (!run) return;
     if (run->engine) stop_run(*run);
     else start_run(*run);
+}
+
+void AnalyzeTab::on_engine_settings_requested(const std::string& name) {
+    EngineRun* run = find_run(name);
+    if (!run) return;
+    m_settings_run = run;
+    m_settings_engine_label.set_text("Settings for " + run->name);
+    m_live_limit_mode.set_active(live_limit_index(run->entry.live_limit.mode));
+    m_live_limit_value.set_value(std::max(1, run->entry.live_limit.value));
+    m_evaluation_limit_mode.set_active(evaluation_limit_index(run->entry.evaluation_limit.mode));
+    m_evaluation_limit_value.set_value(std::max(1, run->entry.evaluation_limit.value));
+    m_settings_error.set_text("");
+    on_settings_limit_changed();
+    if (auto* parent = dynamic_cast<Gtk::Window*>(get_root())) {
+        m_settings_window.set_transient_for(*parent);
+    }
+    m_settings_window.present();
+}
+
+void AnalyzeTab::on_settings_limit_changed() {
+    m_live_limit_value.set_sensitive(m_live_limit_mode.get_active_row_number() != 0);
+    m_evaluation_limit_value.set_sensitive(m_evaluation_limit_mode.get_active_row_number() != 0);
+}
+
+void AnalyzeTab::on_settings_cancelled() {
+    m_settings_run = nullptr;
+    m_settings_window.hide();
+}
+
+void AnalyzeTab::on_settings_saved() {
+    if (!m_settings_run) {
+        m_settings_window.hide();
+        return;
+    }
+    const SearchLimit live{live_limit_mode(m_live_limit_mode.get_active_row_number()),
+                           m_live_limit_value.get_value_as_int()};
+    const SearchLimit evaluation{evaluation_limit_mode(m_evaluation_limit_mode.get_active_row_number()),
+                                 m_evaluation_limit_value.get_value_as_int()};
+    if (!AppConfig::instance().set_engine_analysis_limits(m_settings_run->name, live, evaluation)) {
+        const std::string detail = AppConfig::instance().error();
+        m_settings_error.set_text(detail.empty() ? "Could not save these settings." : detail);
+        return;
+    }
+    EngineRun* run = m_settings_run;
+    const bool was_running = run->engine != nullptr;
+    const bool was_walking = run->walk_total > 0;
+    run->entry.live_limit = live;
+    run->entry.evaluation_limit = evaluation;
+    m_settings_run = nullptr;
+    m_settings_window.hide();
+
+    if (was_running) {
+        stop_run(*run);
+        if (was_walking) {
+            run->eval_by_ply.clear();
+            rebuild_plot();
+            start_walk(*run);
+        } else {
+            start_run(*run);
+        }
+    }
 }
 
 // A colour picked in one card is saved by AppConfig (which emits the signal handled below), and
@@ -363,10 +522,114 @@ void AnalyzeTab::refresh_arrows() {
     m_board_analyze.set_arrows(arrows);
 }
 
+// The chart draws one curve per engine whose Evaluation button is on, in that engine's arrow
+// colour, and names them once there is more than one to tell apart.
+void AnalyzeTab::rebuild_plot() {
+    std::vector<EvalPlotWidget::Curve> curves;
+    std::string legend;
+
+    for (const auto& run : m_runs) {
+        if (!run->plotted) continue;
+
+        EvalPlotWidget::Curve curve;
+        curve.color = rgba_from_hex(run->color, Gdk::RGBA("#1A73E8"));
+        curve.points.assign(run->eval_by_ply.begin(), run->eval_by_ply.end());
+
+        if (!legend.empty()) legend += " · ";
+        legend += "<span foreground=\"" + hex_from_rgba(curve.color) + "\">●</span> " +
+                  Glib::Markup::escape_text(run->name).raw();
+        curves.push_back(std::move(curve));
+    }
+
+    const bool several = curves.size() > 1;
+    m_plot_legend.set_visible(several);
+    if (several && legend != m_plot_legend_text) {
+        m_plot_legend_text = legend;
+        m_plot_legend.set_markup(legend);
+    }
+    m_eval_plot.show(std::move(curves));
+}
+
+// A new tree restarts the ply axis, so every engine's curve starts over with it. A walk in flight
+// belongs to the tree that was just replaced, so it goes with the engine that was running it.
+void AnalyzeTab::reset_plot_history() {
+    for (auto& run : m_runs) {
+        if (run->walk_total > 0) stop_run(*run);
+        run->eval_by_ply.clear();
+    }
+    rebuild_plot();
+}
+
+// Evaluation asks for the game's curve, so a press walks the whole main line; untoggling drops the
+// curve and, when a walk was still running, the engine that was walking it.
+void AnalyzeTab::on_engine_plot_toggled(const std::string& name, bool plotted) {
+    EngineRun* run = find_run(name);
+    if (!run) return;
+    run->plotted = plotted;
+    if (plotted) start_walk(*run);
+    else if (run->walk_total > 0) stop_run(*run);
+    rebuild_plot();
+}
+
+EvalRequest AnalyzeTab::live_request(const EngineRun& run) const {
+    EvalRequest request;
+    request.fen = m_board_analyze.get_fen();
+    request.ply = m_ply;
+    request.position_cmd = build_position_command(m_tree.root_fen(), m_tree.path_uci(m_current));
+    request.go_cmd = go_command(run.entry.live_limit);
+    return request;
+}
+
+// The game as played: the loaded position first, then one position per main-line move. Each search
+// uses the selected Evaluation limit, or Setup's configured command when that mode is selected.
+void AnalyzeTab::start_walk(EngineRun& run) {
+    if (!run.engine) start_run(run, false);
+    if (!run.engine) return; // no binary: the card already says so
+
+    std::vector<EvalRequest> requests;
+    const std::string root_fen = m_tree.root_fen();
+    const SearchLimit& limit = run.entry.evaluation_limit;
+    const std::string go_cmd = limit.mode == SearchLimitMode::EngineDefault
+        ? run.entry.search_command(kWalkDepth)
+        : go_command(limit);
+    for (MoveNode* node = m_tree.root(); node;
+         node = node->children.empty() ? nullptr : node->children.front().get()) {
+        EvalRequest request;
+        request.fen = node->fen;
+        request.ply = node->ply;
+        request.position_cmd = build_position_command(root_fen, m_tree.path_uci(node));
+        request.go_cmd = go_cmd;
+        request.walk = true;
+        requests.push_back(std::move(request));
+    }
+    const int total = static_cast<int>(requests.size());
+
+    {
+        std::lock_guard<std::mutex> lock(run.mutex);
+        run.queue.clear();
+        const int walk_id = ++run.walk_id;
+        for (auto& request : requests) {
+            request.walk_id = walk_id;
+            run.queue.push_back(std::move(request));
+        }
+        run.walk_total = total;
+        run.walk_done = 0;
+        // Whatever the engine was searching is dead work now.
+        if (run.searching) {
+            run.cut_short = true;
+            chess_engine_send(run.engine, "stop");
+        }
+    }
+    run.cv.notify_all();
+    run.card->set_status("Analysing 0/" + std::to_string(total) + " positions");
+    rebuild_plot();
+    update_eval_status();
+}
+
 // ---------------------------------------------------------------------------
 // Engine processes. Each card starts and stops only its own engine.
 // ---------------------------------------------------------------------------
-void AnalyzeTab::start_run(EngineRun& run) {
+void AnalyzeTab::start_run(EngineRun& run, bool queue_live) {
     if (run.engine) return;
 
     run.engine = chess_engine_launch(run.entry.path.c_str());
@@ -375,25 +638,23 @@ void AnalyzeTab::start_run(EngineRun& run) {
         run.card->set_status("Engine not found");
         return;
     }
-    {
-        std::lock_guard<std::mutex> lock(run.mutex);
-        run.stop = false;
-        run.has_request = false;
-        run.has_result = false;
-    }
     run.has_score = false;
     run.depth = 0;
     run.best_move.clear();
+    {
+        std::lock_guard<std::mutex> lock(run.mutex);
+        run.stop = false;
+        run.cut_short = false;
+        run.has_result = false;
+        run.queue.clear();
+        run.walk_total = 0;
+        run.walk_done = 0;
+        if (queue_live) run.queue.push_back(live_request(run));
+    }
     run.thread = std::thread(&AnalyzeTab::eval_worker, this, std::ref(run));
     run.card->set_running(true);
     run.card->set_status("Starting…");
-    {
-        std::lock_guard<std::mutex> lock(run.mutex);
-        run.request = EvalRequest{m_board_analyze.get_fen(), m_ply,
-                                  m_board_analyze.position_command()};
-        run.has_request = true;
-    }
-    run.cv.notify_one();
+    run.cv.notify_all();
     update_eval_status();
 }
 
@@ -404,7 +665,11 @@ void AnalyzeTab::stop_run(EngineRun& run) {
     {
         std::lock_guard<std::mutex> lock(run.mutex);
         run.stop = true;
+        run.queue.clear();
+        run.walk_total = 0;
+        run.walk_done = 0;
         if (run.searching) {
+            run.cut_short = true;
             chess_engine_send(run.engine, "stop");
         }
     }
@@ -417,7 +682,6 @@ void AnalyzeTab::stop_run(EngineRun& run) {
     run.engine = nullptr;
     {
         std::lock_guard<std::mutex> lock(run.mutex);
-        run.has_request = false;
         run.has_result = false;
         run.searching = false;
     }
@@ -448,10 +712,9 @@ void AnalyzeTab::on_load_fen() {
     if (m_board_analyze.set_fen(fen)) {
         show_fen_status("Position loaded.", true);
         m_ply = 0;
-        m_eval_plot.clear();
-        m_moves_start_fen = fen;
-        m_moves_last_fen = fen;
-        m_moves_san.clear();
+        reset_plot_history();
+        m_tree.reset(fen);
+        m_current = m_tree.root();
         update_move_list();
         request_evaluation_all();
     } else {
@@ -459,26 +722,53 @@ void AnalyzeTab::on_load_fen() {
     }
 }
 
-void AnalyzeTab::show_fen_status(const std::string& message, bool ok) {
+static void show_status(Gtk::Label& label, const std::string& message, bool ok) {
     const char* colour = ok ? "#1a7f37" : "#c01c28";
-    m_fen_status.set_markup("<span foreground=\"" + std::string(colour) + "\">" +
-                            Glib::Markup::escape_text(message).raw() + "</span>");
+    label.set_markup("<span foreground=\"" + std::string(colour) + "\">" +
+                     Glib::Markup::escape_text(message).raw() + "</span>");
+}
+
+void AnalyzeTab::show_fen_status(const std::string& message, bool ok) {
+    show_status(m_fen_status, message, ok);
+}
+
+void AnalyzeTab::on_load_pgn() {
+    MoveTree loaded;
+    std::string error;
+    if (!parse_pgn(m_pgn_view.get_buffer()->get_text().raw(), loaded, error)) {
+        show_status(m_pgn_status, error, false);
+        return;
+    }
+
+    m_tree = std::move(loaded);
+    m_current = MoveTree::main_line_end(m_tree.root());
+    m_ply = m_current->ply;
+    m_board_analyze.set_fen(m_current->fen);
+    reset_plot_history();
+    show_status(m_pgn_status, "Loaded " + std::to_string(m_ply) + " plies.", true);
+    update_move_list();
+    request_evaluation_all();
 }
 
 void AnalyzeTab::on_board_move_played(const std::string& uci_move) {
     char san[64];
-    const bool rendered = san_from_fen_and_uci(m_moves_last_fen.c_str(), uci_move.c_str(), san, sizeof san) == 0;
-    m_moves_san.push_back(rendered ? std::string(san) : uci_move);
-    m_moves_last_fen = m_board_analyze.get_fen();
+    const bool rendered = san_from_fen_and_uci(m_current->fen.c_str(), uci_move.c_str(), san, sizeof san) == 0;
+    m_current = m_tree.add(m_current, uci_move, rendered ? std::string(san) : uci_move, m_board_analyze.get_fen());
+    m_ply = m_current->ply;
     update_move_list();
-
-    ++m_ply;
     request_evaluation_all();
 }
 
 void AnalyzeTab::update_move_list() {
-    const std::string text = format_movetext(m_moves_start_fen, m_moves_san);
-    m_moves_label.set_text(text.empty() ? "No moves yet." : text);
+    m_moves_view.show(m_tree.root(), m_current);
+}
+
+void AnalyzeTab::on_move_selected(MoveNode* node) {
+    m_current = node;
+    m_ply = node->ply;
+    m_board_analyze.set_fen(node->fen);
+    update_move_list();
+    request_evaluation_all();
 }
 
 // Replaces the position being analysed for every running engine. A search already running is
@@ -491,17 +781,19 @@ void AnalyzeTab::request_evaluation_all() {
     if (running.empty()) return;
 
     for (EngineRun* run : running) {
-        run->best_move.clear();
         {
             std::lock_guard<std::mutex> lock(run->mutex);
-            run->request = EvalRequest{m_board_analyze.get_fen(), m_ply,
-                                       m_board_analyze.position_command()};
-            run->has_request = true;
+            // A walk owns its engine until it ends; it is short, and the new position waits for it.
+            if (run->walk_total > 0) continue;
+            run->best_move.clear();
+            run->queue.clear();
+            run->queue.push_back(live_request(*run));
             if (run->searching) {
+                run->cut_short = true;
                 chess_engine_send(run->engine, "stop");
             }
         }
-        run->cv.notify_one();
+        run->cv.notify_all();
     }
     // Old arrows point to moves from the previous position; hide them until the engines answer.
     m_board_analyze.clear_arrow();
@@ -531,25 +823,32 @@ void AnalyzeTab::eval_worker(EngineRun& run) {
         EvalRequest request;
         {
             std::unique_lock<std::mutex> lock(run.mutex);
-            run.cv.wait(lock, [&run] { return run.stop || run.has_request; });
+            run.cv.wait(lock, [&run] { return run.stop || !run.queue.empty(); });
             if (run.stop) return;
-            request = run.request;
-            run.has_request = false;
+            request = std::move(run.queue.front());
+            run.queue.pop_front();
             run.searching = true;
+            run.cut_short = false;
             chess_engine_send(run.engine, request.position_cmd.c_str());
-            chess_engine_send(run.engine, "go infinite");
+            chess_engine_send(run.engine, request.go_cmd.c_str());
         }
 
-        stream_search(run, request.fen, request.ply);
+        stream_search(run, request);
 
         std::lock_guard<std::mutex> lock(run.mutex);
         run.searching = false;
     }
 }
 
-// Reads the search's output until its bestmove, posting every scored info line to the GUI thread.
-void AnalyzeTab::stream_search(EngineRun& run, const std::string& fen, int ply) {
-    bool posted = false;
+// Reads the search's output until its bestmove. The live view posts every scored line, so the bar
+// and the curve follow the search as it deepens. A walk has asked a bounded question instead, and its
+// last scored line is the answer: one result per position is what the curve wants and what the walk's
+// progress counts, so a line per depth must not look like a finished ply.
+void AnalyzeTab::stream_search(EngineRun& run, const EvalRequest& request) {
+    bool posted = false;   // live: a scored line has already reached the GUI
+    bool has_line = false; // walk: the last scored line is waiting for the bestmove
+    EvalResult last_line;
+
     for (;;) {
         char* raw = chess_engine_read_line(run.engine);
         if (!raw) return;
@@ -557,21 +856,37 @@ void AnalyzeTab::stream_search(EngineRun& run, const std::string& fen, int ply) 
         chess_engine_free_string(raw);
 
         if (line.rfind("bestmove", 0) == 0) {
-            // A terminal position (checkmate) gets a bestmove with no score. A search stopped for a
-            // newer position reports nothing, because that position is already queued.
+            // A search cut short for a newer request reports nothing: that request is already queued.
+            // A terminal position (checkmate) has no scored line, and a walk still has to hear about
+            // it to move on to the next ply.
             std::lock_guard<std::mutex> lock(run.mutex);
-            if (!posted && !run.has_request) {
-                run.result = EvalResult{fen, ply, false, 0, 0};
-                run.has_result = true;
-                m_eval_dispatcher.emit();
+            if (run.cut_short) return;
+            if (!request.walk && posted) return;
+
+            if (has_line) {
+                run.result = last_line;
+            } else {
+                run.result = EvalResult{request.fen, request.ply, false, 0, 0};
+                run.result.walk = request.walk;
+                run.result.walk_id = request.walk_id;
             }
+            run.has_result = true;
+            m_eval_dispatcher.emit();
             return;
         }
 
         EvalResult result;
-        result.fen = fen;
-        result.ply = ply;
-        if (!parse_info_line(line, fen, result)) continue;
+        result.fen = request.fen;
+        result.ply = request.ply;
+        result.walk = request.walk;
+        result.walk_id = request.walk_id;
+        if (!parse_info_line(line, request.fen, result)) continue;
+
+        if (request.walk) {
+            last_line = result;
+            has_line = true;
+            continue;
+        }
 
         posted = true;
         {
@@ -586,6 +901,8 @@ void AnalyzeTab::stream_search(EngineRun& run, const std::string& fen, int ply) 
 void AnalyzeTab::on_evaluation_finished() {
     EvalResult primary;
     bool have_primary = false;
+    bool plot_changed = false;
+    std::vector<EngineRun*> walks_done;
 
     for (auto& entry : m_runs) {
         EngineRun& run = *entry;
@@ -597,36 +914,61 @@ void AnalyzeTab::on_evaluation_finished() {
             run.has_result = false;
         }
 
-        // The engine was stopped while a result was queued, or the board moved on.
+        // The engine was stopped while a result was queued.
         if (!run.engine) continue;
-        if (result.fen != m_board_analyze.get_fen() || result.ply != m_ply) continue;
 
-        if (!result.best_move.empty()) run.best_move = result.best_move;
+        const bool on_board = result.fen == m_board_analyze.get_fen() && result.ply == m_ply;
+        // A walk's result belongs to a position the board may have left, so it never goes stale: it
+        // is for the curve. Only a live result the board has moved off is dropped.
+        if (!result.walk && !on_board) continue;
+
+        if (result.walk && run.walk_total > 0 && result.walk_id == run.walk_id) {
+            ++run.walk_done;
+            run.card->set_status("Analysing " + std::to_string(run.walk_done) + "/" +
+                                 std::to_string(run.walk_total) + " positions");
+            if (run.walk_done >= run.walk_total) walks_done.push_back(&run);
+        }
 
         if (!result.ok) {
-            run.card->set_status("Running · no score yet");
-        } else {
-            run.has_score = true;
-            run.depth = result.depth;
-            run.white_centipawns = result.white_centipawns;
-            run.mate = result.mate;
-            run.mate_moves = result.mate_moves;
-            run.card->set_status("Running · depth " + std::to_string(result.depth) +
-                                 (result.best_move.empty() ? "" : " · " + result.best_move));
-            if (!have_primary) {
-                primary = result;
-                have_primary = true;
-            }
+            if (!result.walk) run.card->set_status("Running · no score yet");
+            continue;
+        }
+
+        // The curve: the last score per ply, kept whether or not this engine is plotted.
+        run.eval_by_ply[result.ply] = result.white_centipawns;
+        if (run.plotted) plot_changed = true;
+
+        // The bar, the arrow and the status line follow the position on the board only.
+        if (!on_board) continue;
+
+        if (!result.best_move.empty()) run.best_move = result.best_move;
+        run.has_score = true;
+        run.depth = result.depth;
+        run.white_centipawns = result.white_centipawns;
+        run.mate = result.mate;
+        run.mate_moves = result.mate_moves;
+        run.card->set_status("Running · depth " + std::to_string(result.depth) +
+                             (result.best_move.empty() ? "" : " · " + result.best_move));
+        if (!have_primary) {
+            primary = result;
+            have_primary = true;
         }
     }
 
     // One coloured arrow per engine that has suggested a move.
     refresh_arrows();
+    if (plot_changed) rebuild_plot();
 
-    // The bar and the curve stay single-valued, so the first engine with a score drives them.
+    // A finished walk leaves the engine nothing to do: it quits, and the curve stays on the chart.
+    for (EngineRun* run : walks_done) {
+        const int total = run->walk_total;
+        stop_run(*run);
+        run->card->set_status("Analysed " + std::to_string(total) + " positions");
+    }
+
+    // The bar and the status line stay single-valued, so the first engine with a score drives them.
     if (have_primary) {
         m_board_analyze.set_evaluation(primary.white_centipawns, primary.mate, primary.mate_moves);
-        m_eval_plot.add_point(primary.ply, primary.white_centipawns);
 
         const std::string winner = primary.white_centipawns > 0 ? "White" : "Black";
         if (primary.mate && primary.mate_moves == 0) {
@@ -651,6 +993,15 @@ void AnalyzeTab::update_eval_status() {
         m_eval_status.set_text(m_runs.empty()
             ? "Add an engine in Setup to analyse this position."
             : "Engine off. Start one to evaluate this position.");
+        return;
+    }
+
+    // A whole-game walk reports its own progress instead of one position's score.
+    for (const auto& run : m_runs) {
+        if (run->walk_total == 0) continue;
+        m_eval_status.set_text("Analysing the game · " + run->name + ": " +
+                               std::to_string(run->walk_done) + "/" +
+                               std::to_string(run->walk_total) + " positions");
         return;
     }
 

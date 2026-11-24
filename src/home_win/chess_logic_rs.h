@@ -20,6 +20,13 @@ int32_t san_from_fen_and_uci(
         char* out_buffer,
         size_t buffer_size
     );
+// The UCI move for a SAN move played in `fen`. Non-zero means the SAN is not a legal move there.
+int32_t uci_from_fen_and_san(
+        const char* fen,
+        const char* san,
+        char* out_buffer,
+        size_t buffer_size
+    );
 int32_t play_move_and_get_fen(
         const char* fen,
         const char* uci_move,

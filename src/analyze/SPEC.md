@@ -11,12 +11,14 @@ references: [chessboard-widget]
 The Analyze tab (`src/analyze/anal.{h,cpp}`) is the workspace for examining a position rather than
 playing a game. It shows a board you can move pieces on, beside a pane where a position can be loaded
 by pasting a **FEN**, or a game pasted as **PGN** into a text area. It also shows the board's
-evaluation: a bar beside the board, a best-move arrow on the board, and a centipawn curve. The engine
+evaluation: a bar beside the board, a best-move arrow on the board, and a centipawn curve for each
+engine you ask to analyse the whole game. The engine
 is chosen from one card per imported engine; any number of cards can run at once so their suggested
 moves can be compared. Each card carries a colour picker for its arrow, saved per engine in
-`config.json`. The move
-list of the game on the board is shown under the PGN box. Reading a pasted PGN and variations are not
-built yet.
+`config.json`, and an **Evaluation** toggle that puts that engine's score on the curve below. The moves of the
+game on the board are shown under the PGN box as clickable moves, with alternatives indented below
+the move they replace; the arrow keys step back and forth through them once the list has focus. A
+pasted PGN is read into the same move tree.
 
 ## Boundary
 
@@ -26,11 +28,13 @@ built yet.
 - **The tab owns its own evaluation engine.** It launches one engine process for evaluation only,
   separate from the Play tab's engine (`src/home_win/cb.cpp`), so engine moves and evaluation never
   queue behind one another.
-- **The tab listens to the board for played moves only.** `signal_move_played` advances the plot's
-  ply and requests a new evaluation. Nothing else reads the board.
-- **The PGN box is inert by decision.** It holds pasted text and nothing reads it; its Load button is
-  created insensitive. No PGN parsing exists anywhere in the app: neither the logic library nor the
-  UI parses PGN, and no dependency was added for it.
+- **The tab listens to the board for played moves only.** `signal_move_played` adds the move to the
+  move tree below the current move, advances the plot's ply and requests a new evaluation. Nothing else
+  reads the board.
+- **PGN is read by the tab, moves are resolved by the logic library.** `parse_pgn`
+  (`src/analyze/pgn.{h,cpp}`) reads headers, move numbers, comments, NAGs, annotations and nested
+  variations. Each SAN move is resolved with `uci_from_fen_and_san`, the reverse of
+  `san_from_fen_and_uci`, so the logic library only answers single moves. Only the first game of the text is read.
 
 ## Evaluation
 
@@ -38,18 +42,29 @@ built yet.
   Setup). There is no selector: a card's button starts and stops only that engine, and several can
   run at once. Its arrow colour is picked on the card and written back to config.json as `#RRGGBB`;
   the colour is restored on the next run. A missing binary is reported on that card's status line.
-  Searching a new position restarts every running engine.- **Position history.** Each request carries a replayable `position fen <root FEN> moves <UCI moves>`
-  command built from the board's own move list on the GUI thread. Replaying the moves from the FEN
-  the analysis started at lets the engine apply threefold repetition and the fifty-move rule; the
-  bare current FEN that used to be sent hid both.
+  Each card also opens a settings window for its live-analysis and whole-game Evaluation search limits;
+  they are saved per engine. Searching a new position restarts every running engine that is not walking the game.
+- **Position history.** Each request carries a replayable `position fen <root FEN> moves <UCI moves>`
+  command built from the path in the move tree to the selected move on the GUI thread. Replaying the
+  moves from the FEN the analysis started at lets the engine apply threefold repetition and the
+  fifty-move rule; the bare current FEN that used to be sent hid both.
 
 - **Arrow colours.** Each running engine that has reported a best move draws its own arrow on the
-  board, in that engine's saved colour, so the suggestions can be compared. The bar and curve are
-  single-valued and follow the first engine with a score.
-- **Search.** `go infinite`: analysis runs until the position changes, like the analysis boards on
-  lichess and chess.com. The engine searches deeper and deeper, and each `info` line with a depth and a
-  score refines the bar, the status line and the plot's current point. Stopping and starting are the
-  only events that end a search, and they are driven by the board.
+  board, in that engine's saved colour, so the suggestions can be compared. The bar is single-valued
+  and follows the first engine with a score.
+- **Live search.** Each engine's saved limit selects `go infinite` (the default), `go depth N`,
+  `go nodes N`, or `go movetime N` (milliseconds). An unlimited search refines the bar, status line,
+  and plotted point as `info` lines arrive; a bounded search ends at its selected limit. A new position
+  replaces the current search, and saving changed settings restarts an active engine on the current position.
+- **Whole-game walk.** A card's **Evaluation** toggle is one shot: it launches that engine if it is
+  stopped, scores the game as played — the loaded position first, then one position per main-line
+  move, variations excluded — and stops the engine again once the last ply is answered. Each search is
+  bounded by the selected Evaluation limit. The default uses the engine's configured `go` command from
+  `config.json` with `{depth}` filled in at 15, so `go depth 15` and Maia's `go nodes 1` remain as configured;
+  explicit limits use `go depth`, `go nodes`, or `go movetime`. Until it ends, a walk owns that engine:
+  a position change does not pre-empt it, and untoggling
+  cancels it, which stops the engine as well. The card and the status line count the plies as they
+  are scored, and a finished walk leaves the card reading "Analysed N positions".
 - **Sign.** UCI reports the score from the side to move. The tab converts it to White's point of view
   before it reaches the bar and plot, so the bar and plot never need to know whose turn it is.
 - **Mate.** A forced mate is reported to the bar as a mate, which fills it completely for the winner;
@@ -63,12 +78,19 @@ built yet.
   level score (0.0) sits below. Patricia reports a mate as `score mate n` in full moves, so the number
   is the engine's own count, and it can only appear when the engine has found the mate. A score is
   not shown for a checkmated position, because the engine sends no score for one.
-- **Threading.** One worker thread reads the engine's output line by line. The GUI thread sends `stop`
-  when the position changes, and the worker starts the new position once the old search reports its
-  `bestmove`. Each scored line is posted through a `Glib::Dispatcher`, and a result is dropped if the
-  board's FEN or the ply has moved on since it was requested, or if the engine has been stopped. A
-  checkmated position reports no score. Stopping the engine (the card's button, or the destructor)
-  sends `stop`, joins the worker, and then quits the engine.
+- **Threading.** One worker thread per engine drains a FIFO of searches that the GUI thread fills:
+  the selected live limit or one finite search per ply of a walk. To redirect an engine the GUI
+  thread replaces its queue and sends `stop` to the search that is running; a search cut that way
+  posts no score, because the search that replaces it is already queued. The live search posts every
+  scored line through a `Glib::Dispatcher`, so the bar and the curve follow it as it deepens; a walk
+  posts one result per position, when that position's search ends. That unit matters: a depth-bounded
+  search prints one scored line per depth, and counting those as finished positions ends the walk
+  about a tenth of the way into the game — which is what it did before the walk was fixed to answer
+  once per ply. A live result is dropped when the board's FEN or ply has moved on
+  or the engine has been stopped, while a walk's result is always kept: it belongs to a ply the board
+  may have left, and it is the curve's data. A checkmated position reports no score. Stopping an
+  engine (the card's button, the end of a walk, the destructor) clears its queue, sends `stop`, joins
+  the worker, and then quits the engine.
 - **Bar motion.** `ChessboardWidget` eases the bar toward each new score (about 160 ms), so refinements
   glide instead of jumping.
 - **Best-move arrow.** The first move of the `pv` in the latest scored line is drawn on the board as an
@@ -77,11 +99,20 @@ built yet.
   shows the promoted piece, semi-transparent, on the promotion square, so the engine's choice of queen,
   rook, bishop or knight is visible.
 - **Plot x axis.** Plies since the position was loaded: the loaded position is 0, and each board move
-  adds 1. Loading a new FEN clears the plot. Moves made while the engine is stopped advance the ply but
-  add no point, so the curve bridges the gap. `EvalPlotWidget` (`src/home_win/eval_plot_widget.{h,cpp}`)
-  draws the curve on a plain white background. The area between the curve and the zero line is filled
-  white where White is ahead and black where Black is, switching at each zero crossing. The zero line is
-  the only reference line; there are no grid lines.
+  adds 1. Loading a FEN or a PGN clears every engine's history, because the ply axis restarts. A ply
+  without a score gets no point, and the line joins the plies that have one. The y range follows the
+  largest swing of the plotted curves, capped at ±10 pawns.
+- **The curve is per plotted engine.** Each curve belongs to an engine whose **Evaluation** toggle is
+  on, is drawn in that engine's arrow colour (`EvalPlotWidget`,
+  `src/home_win/eval_plot_widget.{h,cpp}`), and shares one set of axes with the others, so engines can
+  be compared ply by ply. Under it is the engine's last score per ply; it survives untoggling and the
+  engine stopping, because untoggling only hides the curve, and a press walks the game again and
+  overwrites each ply as the answers arrive. Before any toggle is pressed the chart says so instead of
+  drawing, and the toggle state is not saved in `config.json` — every session starts empty.
+- **Chart style.** One coloured line per engine, a dot at each scored ply, on a plain white background;
+  the zero line is the only reference line and there are no grid lines. There is no area fill: the
+  white/black band was dropped with the single-curve chart, once the chart became a comparison of
+  engines. A one-line legend above the chart names the colours when more than one curve is shown.
 
 ## Decisions
 
@@ -93,15 +124,42 @@ built yet.
   side; past that the cards scroll. The plot takes the rest (about 30% or more), so no empty space sits
   under the cards. The outer splitter starts at 460 so the board
   keeps the larger share.
-- **Move list.** The moves played on the board, in SAN, numbered from the loaded FEN ("1. e4 e5 2. Nf3",
-  or "1... e5" when Black moves first). The SAN comes from the logic library (`san_from_fen_and_uci`), with
-  the FEN from before each move. It sits under the PGN paste box, is read-only, and is reset when a FEN
-  loads.
+- **Move tree.** Every move is a node: its UCI and SAN, the FEN after it, and its children. The first
+  child is the main line; the others are variations. A move played on the board from an earlier
+  position becomes a variation of that position, and a move already in the tree is reused. The tree is
+  reset by a FEN load and replaced by a PGN load.
+- **Move list.** A read-only text box. Each line of moves is a paragraph ("1. e4 e5"), and each
+  alternative to a move is a paragraph indented two characters, with a grey rule at its left; the main
+  line continues in a new paragraph below it. A click on a move selects its position: the board shows it
+  and the engines analyse it. The selected move is bold on the board's last-move green. The text box
+  takes all the height below the PGN paste box, so it is only scrolled once it holds more lines than that
+  space.
+  - **Keyboard.** A click on a move focuses the box; **Left** then selects the move before the current
+    one and **Right** the next move of the main line, with exactly the effect of a click. Left stops at
+    the first move — the loaded position is the tree's root, which the list never writes as a move, so
+    the keyboard cannot reach it — and Right stops at the end of the line. Both keys are consumed even
+    there, so the read-only box's cursor never moves. A keyboard-selected move is scrolled into view;
+    a clicked one already is.
+  - *Rejected:* a grid of buttons (a FlowBox of chips). Its padding made every turn about 30 px apart,
+    against roughly 18 px for text, and its rows could not wrap with the indent.
   - *Rejected:* putting the engine card under the board or above the inputs. The card's score and the
     curve it draws belong together, and the inputs pane stays input-only.
-- **The engine card is a `Gtk::Frame` with a status line and a Start/Stop button** (`EngineCard`,
-  `src/home_win/engine_card.{h,cpp}`). It only reports the press; `AnalyzeTab` decides what starts or
-  stops.
+- **The engine card is a `Gtk::Frame` with a status line, Start/Stop, Evaluation and Settings controls**
+  (`EngineCard`, `src/home_win/engine_card.{h,cpp}`). It reports user actions; `AnalyzeTab` owns engine
+  lifecycle and chart behavior. Settings use separate limits for live analysis and whole-game Evaluation
+  because the modes have different defaults: unlimited live search versus the configured finite Evaluation
+  command. The compact dialog persists per-engine choices; saving while active quits and relaunches that
+  engine, restarting live analysis on the current position or restarting an Evaluation walk from the
+  beginning and replacing its partial curve. The card title shows the scaled dual-ball GIF while the
+  process is active; its animation stops and hides when the process stops. The existing status line
+  continues to report startup and launch failures. Evaluation remains a one-shot walk, which is why that
+  toggle can start and later stop an engine on its own.
+  - *Rejected:* saving the Evaluation toggle in `config.json` beside the arrow colour. A plot button
+    that comes back pressed after a restart would be surprising, and the curve depends on the game
+    that was loaded anyway.
+  - *Rejected:* a second engine process for walking, so the live analysis of the visible position
+    keeps running. It doubles the CPU and the memory (neural engines load their weights per process)
+    for a job that lasts seconds.
 - **Board controls sit in their own button pane** at the top of the input column, above the FEN row. The
   pane is a box, so later board buttons are appended to it. The first is Flip, which reuses the Play tab's
   flip icon and tooltip.
@@ -116,10 +174,9 @@ built yet.
   aborts the process (see `chessboard-widget`).
 - **Input is trimmed before use** — a pasted FEN usually carries a trailing newline — and the status
   text is escaped before going through Pango markup.
-- **The PGN element is a text area with a disabled Load button**, not a working control and not a bare
-  text area: the button marks where the action will land without inviting a click that does nothing.
-  The alternative of a loadable game — final position, or navigation through the moves — was
-  considered and deferred with the PGN design itself.
+- **Load shows the end of the main line.** The Load button reads the pasted text into a new tree. On
+  success the board shows the last move of the main line and the move list shows the whole game; on
+  failure the board is unchanged and the status line names the illegal move.
 - **The engine bridge reads on a background thread.** The info lines that carry the score must arrive
   while the GUI thread sends `stop`. Output is queued by a reader thread, and stdin and the process sit
   behind their own locks, so every bridge call takes `&self`. `chess_engine_read_line` returns one line;
@@ -127,14 +184,16 @@ built yet.
 
 ## Known limitations
 
-- **Pasted PGN does nothing yet**: pasted text is stored and displayed only. The move list shows the
-  moves played on the board, not the pasted text.
+- **Only the first game of a PGN is read**, and a PGN with an illegal move is rejected as a whole.
 - A position can only be reached by pasting a FEN or by playing moves from the start — there is no
-  import from the Play tab's game, no move list and no undo, so a misclick or a bad paste can only be
+  import from the Play tab's game, no move input and no undo, so a misclick or a bad paste can only be
   corrected by loading another FEN.
-- An analysis runs until the position changes, so the engine uses one CPU core for as long as it is
-  running. The card's Stop button is the only pause; there is no depth cap.
+- Unlimited live analysis uses one CPU core until the position changes or the engine is stopped. A
+  per-engine depth, node, or move-time limit bounds each live search instead.
 - Depth gains slow down quickly, so the bar settles in the first few seconds and moves only a little
   after that. A new position waits for the engine to acknowledge `stop`, which is near-instant under
   `go infinite`.
 - The Windows and Linux seeded engines in `config.json` are not verified for this tab.
+- A walk holds its engine for the whole game, so the bar and arrow of the position on the board wait
+  for it to finish. Engine-specific support for UCI depth, nodes, or move-time limits is not probed; an
+  engine that does not support a selected limit may ignore it. A walk cannot be resumed after it is stopped.

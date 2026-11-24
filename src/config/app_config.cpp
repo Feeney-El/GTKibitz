@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 
 #ifndef GTK_BOARD_CONFIG_PATH
@@ -17,6 +18,49 @@ namespace {
 constexpr int kConfigVersion = 1;
 namespace fs = std::filesystem;
 using json = nlohmann::json;
+
+const char* limit_mode_name(SearchLimitMode mode) {
+    switch (mode) {
+    case SearchLimitMode::Unlimited: return "unlimited";
+    case SearchLimitMode::EngineDefault: return "engine-default";
+    case SearchLimitMode::Depth: return "depth";
+    case SearchLimitMode::Nodes: return "nodes";
+    case SearchLimitMode::Time: return "time";
+    }
+    return "";
+}
+
+json limit_to_json(const SearchLimit& limit) {
+    return {{"mode", limit_mode_name(limit.mode)}, {"value", limit.value}};
+}
+
+SearchLimit limit_from_json(const json& value, SearchLimit fallback, bool live) {
+    if (!value.is_object() || !value.contains("mode") || !value["mode"].is_string()) return fallback;
+    const std::string mode = value["mode"].get<std::string>();
+    SearchLimit parsed = fallback;
+    if (mode == "unlimited" && live) parsed = {SearchLimitMode::Unlimited, 0};
+    else if (mode == "engine-default" && !live) parsed = {SearchLimitMode::EngineDefault, 0};
+    else if (mode == "depth") parsed.mode = SearchLimitMode::Depth;
+    else if (mode == "nodes") parsed.mode = SearchLimitMode::Nodes;
+    else if (mode == "time") parsed.mode = SearchLimitMode::Time;
+    else return fallback;
+
+    if (parsed.mode == SearchLimitMode::Depth || parsed.mode == SearchLimitMode::Nodes ||
+        parsed.mode == SearchLimitMode::Time) {
+        if (!value.contains("value") || !value["value"].is_number_integer()) return fallback;
+        const auto number = value["value"].get<long long>();
+        if (number < 1 || number > std::numeric_limits<int>::max()) return fallback;
+        parsed.value = static_cast<int>(number);
+    }
+    return parsed;
+}
+
+bool valid_limit(const SearchLimit& limit, bool live) {
+    if (limit.mode == SearchLimitMode::Unlimited) return live;
+    if (limit.mode == SearchLimitMode::EngineDefault) return !live;
+    return limit.mode == SearchLimitMode::Depth || limit.mode == SearchLimitMode::Nodes ||
+           limit.mode == SearchLimitMode::Time ? limit.value > 0 : false;
+}
 
 // Distinct, readable arrow colours for engines that have never had a colour picked. The list is
 // cycled for installs with more engines than colours.
@@ -106,6 +150,12 @@ bool AppConfig::load() {
             }
             if (item.contains("go")) entry.go = item["go"].get<std::string>();
             if (item.contains("color")) entry.color = item["color"].get<std::string>();
+            if (item.contains("analyze_live")) {
+                entry.live_limit = limit_from_json(item["analyze_live"], entry.live_limit, true);
+            }
+            if (item.contains("analyze_evaluation")) {
+                entry.evaluation_limit = limit_from_json(item["analyze_evaluation"], entry.evaluation_limit, false);
+            }
             m_engines.push_back(entry);
         }
     } catch (const std::exception& e) {
@@ -126,7 +176,9 @@ bool AppConfig::save() {
 
     json engines = json::array();
     for (const auto& entry : m_engines) {
-        json item = {{"name", entry.name}, {"path", entry.path}, {"go", entry.go}, {"color", entry.color}};
+        json item = {{"name", entry.name}, {"path", entry.path}, {"go", entry.go}, {"color", entry.color},
+                     {"analyze_live", limit_to_json(entry.live_limit)},
+                     {"analyze_evaluation", limit_to_json(entry.evaluation_limit)}};
         item["options"] = json::object();
         for (const auto& [key, value] : entry.options) item["options"][key] = value;
         engines.push_back(item);
@@ -194,6 +246,23 @@ bool AppConfig::set_engine_color(const std::string& name, const std::string& col
             m_engine_colors_changed();
             return saved;
         }
+    }
+    return false;
+}
+
+bool AppConfig::set_engine_analysis_limits(const std::string& name, const SearchLimit& live,
+                                          const SearchLimit& evaluation) {
+    if (!valid_limit(live, true) || !valid_limit(evaluation, false)) return false;
+    for (auto& engine : m_engines) {
+        if (engine.name != name) continue;
+        const SearchLimit old_live = engine.live_limit;
+        const SearchLimit old_evaluation = engine.evaluation_limit;
+        engine.live_limit = live;
+        engine.evaluation_limit = evaluation;
+        if (save()) return true;
+        engine.live_limit = old_live;
+        engine.evaluation_limit = old_evaluation;
+        return false;
     }
     return false;
 }

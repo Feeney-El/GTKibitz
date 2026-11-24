@@ -13,6 +13,12 @@ namespace {
 constexpr unsigned int kClockTickMs = 100;
 constexpr int64_t kLowTimeMs = 10000;
 
+// Clears the tab's busy flag however the search thread leaves, including early returns.
+struct BusyFlag {
+    std::atomic<bool>& flag;
+    ~BusyFlag() { flag = false; }
+};
+
 int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -309,9 +315,7 @@ void ChessboardTab::sync_player_types() {
         const bool search_side_is_engine = m_engine_search_white ? white_is_engine : black_is_engine;
         if (!search_side_is_engine) {
             ++m_engine_generation;
-            ChessEngine* engine = m_side_engine[m_engine_search_white ? 0 : 1];
-            if (!m_engine_cancel_sent && engine) {
-                chess_engine_send(engine, "stop");
+            if (!m_engine_cancel_sent && send_to_side_engine(m_engine_search_white ? 0 : 1, "stop")) {
                 m_engine_cancel_sent = true;
             }
         }
@@ -344,8 +348,7 @@ void ChessboardTab::on_engine_choice_changed(bool white) {
     if (m_engine_thread.joinable()) {
         if (is_white_turn() == white && m_engine_search_white == white) {
             ++m_engine_generation;
-            if (!m_engine_cancel_sent && m_side_engine[side]) {
-                chess_engine_send(m_side_engine[side], "stop");
+            if (!m_engine_cancel_sent && send_to_side_engine(side, "stop")) {
                 m_engine_cancel_sent = true;
             }
         }
@@ -368,8 +371,7 @@ void ChessboardTab::on_engine_settings_changed(bool white) {
     const int side = white ? 0 : 1;
     if (m_engine_thread.joinable()) {
         ++m_engine_generation;
-        if (!m_engine_cancel_sent && m_side_engine[side]) {
-            chess_engine_send(m_side_engine[side], "stop");
+        if (!m_engine_cancel_sent && send_to_side_engine(side, "stop")) {
             m_engine_cancel_sent = true;
         }
         return;
@@ -386,30 +388,55 @@ std::optional<EngineEntry> ChessboardTab::selected_engine(bool white) const {
     return std::nullopt;
 }
 
+// Writes one UCI command to a side's engine, if it has one. The slot lock keeps the engine
+// from being released while the command is written. Returns whether a command was sent.
+bool ChessboardTab::send_to_side_engine(int side, const char* command) {
+    std::lock_guard<std::mutex> lock(m_side_engine_mutex);
+    ChessEngine* engine = m_side_engine[side].load();
+    if (!engine) return false;
+    chess_engine_send(engine, command);
+    return true;
+}
+
 void ChessboardTab::release_side_engine(int side) {
-    if (!m_side_engine[side]) return;
-    chess_engine_terminate(m_side_engine[side]);
-    chess_engine_destroy(m_side_engine[side]);
-    m_side_engine[side] = nullptr;
+    // Clear the slot first, under the lock: from here on nothing can reach the engine.
+    ChessEngine* engine = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_side_engine_mutex);
+        engine = m_side_engine[side].exchange(nullptr);
+    }
+    if (!engine) return;
+    // Bounded: quits the engine, and kills it if it does not leave promptly.
+    chess_engine_terminate(engine);
+    chess_engine_destroy(engine);
     m_side_engine_name[side].clear();
 }
 
 // Returns the side's engine, launching it on first use. The uci reply says which of the options
 // this engine accepts, so an option it does not declare (Lc0 has no UCI_Elo) is never sent.
 ChessEngine* ChessboardTab::ensure_side_engine(int side, const PlaySettings& setup) {
-    if (m_side_engine[side] && m_side_engine_name[side] == setup.entry.name) return m_side_engine[side];
+    if (ChessEngine* current = m_side_engine[side].load();
+        current && m_side_engine_name[side] == setup.entry.name) {
+        return current;
+    }
     release_side_engine(side);
 
     ChessEngine* engine = chess_engine_launch(setup.entry.path.c_str());
     if (!engine) return nullptr;
+
+    // Published before the handshake, so a shutdown that starts now can reach this engine.
+    {
+        std::lock_guard<std::mutex> lock(m_side_engine_mutex);
+        m_side_engine[side] = engine;
+    }
+    m_side_engine_name[side] = setup.entry.name;
 
     chess_engine_send(engine, "uci");
     char* raw = chess_engine_read_all_until(engine, "uciok");
     const EngineProbe probe = parse_uci_reply(raw ? raw : "");
     if (raw) chess_engine_free_string(raw);
     if (!probe.ok) {
-        chess_engine_terminate(engine);
-        chess_engine_destroy(engine);
+        release_side_engine(side);
         return nullptr;
     }
 
@@ -432,13 +459,15 @@ ChessEngine* ChessboardTab::ensure_side_engine(int side, const PlaySettings& set
     char* ready = chess_engine_read_until(engine, "readyok");
     if (ready) chess_engine_free_string(ready);
 
-    m_side_engine[side] = engine;
-    m_side_engine_name[side] = setup.entry.name;
     return engine;
 }
 
 void ChessboardTab::run_engine_calculation(bool white, PlaySettings setup, unsigned long generation,
                                            std::string position_cmd) {
+    // Marks this thread as running for the destructor. Shutdown means no new engine work.
+    BusyFlag busy{m_engine_busy};
+    if (m_shutting_down) return;
+
     ChessEngine* engine = ensure_side_engine(white ? 0 : 1, setup);
     if (!engine) {
         {
@@ -457,11 +486,7 @@ void ChessboardTab::run_engine_calculation(bool white, PlaySettings setup, unsig
     chess_engine_send(engine, position_cmd.c_str());
 
     // The engine's own search command from Setup; {depth} takes the side's Depth value.
-    std::string go_cmd = setup.entry.go.empty() ? "go depth {depth}" : setup.entry.go;
-    const std::string depth_token = "{depth}";
-    if (auto at = go_cmd.find(depth_token); at != std::string::npos) {
-        go_cmd.replace(at, depth_token.size(), std::to_string(setup.depth));
-    }
+    const std::string go_cmd = setup.entry.search_command(setup.depth);
     std::cout << "Engine " << setup.entry.name << ": " << go_cmd << std::endl;
     chess_engine_send(engine, go_cmd.c_str());
 
@@ -532,7 +557,7 @@ void ChessboardTab::on_engine_calculation_finished() {
 }
 
 void ChessboardTab::trigger_engine_move() {
-    if (m_clock.over() || m_game_finished) return;
+    if (m_clock.over() || m_game_finished || m_shutting_down) return;
     if (m_engine_thread.joinable()) {
         m_engine_thread.join();
     }
@@ -568,6 +593,7 @@ void ChessboardTab::trigger_engine_move() {
     // Snapshot on the UI thread: the board widget must not be read from the worker, and
     // more moves may be played while this search is running.
     const std::string position_cmd = m_board.position_command();
+    m_engine_busy = true;
     m_engine_thread = std::thread(&ChessboardTab::run_engine_calculation, this, white, setup,
                                   generation, position_cmd);
 }
@@ -583,11 +609,39 @@ std::string ChessboardTab::extract_move_from_bestmove(const char* bestmove_line)
     return "";
 }
 
+// Ends the search thread on close. It never waits for an engine to finish thinking: every
+// engine is told to stop, and one that has not answered within a second is killed. Killing an
+// engine ends its output, so the thread's pending read returns and the thread finishes.
+void ChessboardTab::stop_engine_thread() {
+    if (!m_engine_thread.joinable()) return;
+
+    send_to_side_engine(0, "stop");
+    send_to_side_engine(1, "stop");
+
+    const auto grace_end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (m_engine_busy && std::chrono::steady_clock::now() < grace_end) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    // Still busy: the thread is waiting on an engine that ignored "stop". Kill whatever engine
+    // is in the slots on each pass, so an engine the thread starts meanwhile is caught as well.
+    while (m_engine_busy) {
+        {
+            std::lock_guard<std::mutex> lock(m_side_engine_mutex);
+            for (auto& slot : m_side_engine) {
+                if (ChessEngine* engine = slot.load()) chess_engine_kill(engine);
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    m_engine_thread.join();
+}
+
 ChessboardTab::~ChessboardTab() {
     m_clock_timer.disconnect();
-    if (m_engine_thread.joinable()) {
-        m_engine_thread.join();
-    }
+    m_shutting_down = true;
+    stop_engine_thread();
     release_side_engine(0);
     release_side_engine(1);
 }

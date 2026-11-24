@@ -12,6 +12,7 @@
 #include <gtkmm/spinbutton.h>
 #include <glibmm/dispatcher.h>
 
+#include <atomic>
 #include <thread>
 #include <mutex>
 #include <string>
@@ -66,6 +67,8 @@ private:
     std::optional<EngineEntry> selected_engine(bool white) const;
     ChessEngine* ensure_side_engine(int side, const PlaySettings& setup);
     void release_side_engine(int side);
+    bool send_to_side_engine(int side, const char* command);
+    void stop_engine_thread();
     void trigger_engine_move();
     void run_engine_calculation(bool white, PlaySettings setup, unsigned long generation,
                                 std::string position_cmd);
@@ -120,9 +123,18 @@ private:
     std::thread m_engine_thread;
     
     // One engine process per engine side (0 = White, 1 = Black), started on its first move.
-    // Only the engine thread touches them, and only one engine thread runs at a time.
-    ChessEngine* m_side_engine[2] = {nullptr, nullptr};
+    // A slot is read and cleared by the UI thread as well as the engine thread, so every
+    // access to a slot holds m_side_engine_mutex. An engine is destroyed only after it has
+    // been cleared from its slot, so a slot never refers to a destroyed engine.
+    std::atomic<ChessEngine*> m_side_engine[2] = {nullptr, nullptr};
+    std::mutex m_side_engine_mutex;
     std::string m_side_engine_name[2];
+
+    // Set while the search thread exists, cleared by the thread as it returns. Lets the
+    // destructor wait for the thread without joining a thread that is blocked on an engine.
+    std::atomic<bool> m_engine_busy{false};
+    // Set when the tab is being destroyed: no new search may start.
+    std::atomic<bool> m_shutting_down{false};
 
     std::mutex m_engine_mutex;
     std::string m_engine_best_move;

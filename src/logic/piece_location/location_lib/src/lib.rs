@@ -343,6 +343,70 @@ pub extern "C" fn san_from_fen_and_uci(
 
 
 
+#[unsafe(no_mangle)]
+pub extern "C" fn uci_from_fen_and_san(
+    fen_ptr: *const c_char,
+    san_ptr: *const c_char,
+    out_buffer: *mut c_char,
+    buffer_size: usize,
+) -> i32 {
+    if fen_ptr.is_null() || san_ptr.is_null() || out_buffer.is_null() || buffer_size == 0 {
+        return -1;
+    }
+
+    let fen_str = unsafe {
+        match CStr::from_ptr(fen_ptr).to_str() {
+            Ok(s) => s,
+            Err(_) => return -2,
+        }
+    };
+
+    let san_str = unsafe {
+        match CStr::from_ptr(san_ptr).to_str() {
+            Ok(s) => s,
+            Err(_) => return -3,
+        }
+    };
+
+    let fen_in_rust: Fen = match fen_str.parse() {
+        Ok(fen) => fen,
+        Err(_) => return -4,
+    };
+
+    let pos: Chess = match fen_in_rust.into_position(CastlingMode::Standard) {
+        Ok(p) => p,
+        Err(_) => return -5,
+    };
+
+    let san: SanPlus = match san_str.parse() {
+        Ok(san) => san,
+        Err(_) => return -6,
+    };
+
+    let m = match san.san.to_move(&pos) {
+        Ok(m) => m,
+        Err(_) => return -7,
+    };
+
+    let c_str = match CString::new(UciMove::from_standard(m).to_string()) {
+        Ok(s) => s,
+        Err(_) => return -8,
+    };
+
+    let bytes = c_str.as_bytes_with_nul();
+    if bytes.len() > buffer_size {
+        return -9;
+    }
+
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buffer as *mut u8, bytes.len());
+    }
+
+    0
+}
+
+
+
 #[cfg(test)]
 mod tests {
     use super::*;

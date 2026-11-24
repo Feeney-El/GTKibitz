@@ -6,16 +6,35 @@
 #include <string>
 #include <vector>
 
+enum class SearchLimitMode { Unlimited, EngineDefault, Depth, Nodes, Time };
+
+struct SearchLimit {
+    SearchLimitMode mode = SearchLimitMode::Depth;
+    int value = 0;
+};
+
 // One engine the user has imported. The options are sent at launch, but only the ones the
 // engine declares in its `uci` reply. `go` is the search command; `{depth}` becomes the
-// Play card's search depth. `color` is the hex colour of this engine's best-move arrow in
-// the Analyze tab, persisted so it survives a restart.
+// search depth the caller fills in. Analyze-specific limits are persisted independently of `go`.
+// `color` is the hex colour of this engine's best-move arrow in Analyze.
 struct EngineEntry {
     std::string name;
     std::string path;
     std::map<std::string, std::string> options;
     std::string go = "go depth {depth}";
     std::string color;
+    SearchLimit live_limit{SearchLimitMode::Unlimited, 0};
+    SearchLimit evaluation_limit{SearchLimitMode::EngineDefault, 0};
+
+    // The engine's search command, with `{depth}` filled in. One rule for the `go` template, used
+    // by the Play tab (the side's Depth) and by the Analyze tab's whole-game walk.
+    std::string search_command(int depth) const {
+        std::string cmd = go.empty() ? "go depth {depth}" : go;
+        if (auto at = cmd.find("{depth}"); at != std::string::npos) {
+            cmd.replace(at, std::string("{depth}").size(), std::to_string(depth));
+        }
+        return cmd;
+    }
 };
 
 // config.json in the project folder. Every setting the app keeps lives here; the file is
@@ -38,6 +57,9 @@ public:
     // Changes one engine's arrow colour, writes config.json and notifies the tabs. The colour
     // is stored as a "#RRGGBB" string; invalid values are rejected.
     bool set_engine_color(const std::string& name, const std::string& color);
+    // Saves Analyze-specific limits without changing the existing Play `go` command.
+    bool set_engine_analysis_limits(const std::string& name, const SearchLimit& live,
+                                    const SearchLimit& evaluation);
 
     const std::string& path() const { return m_path; }
     const std::string& error() const { return m_error; }

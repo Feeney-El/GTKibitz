@@ -67,7 +67,18 @@ Both colours use it, so their panels are identical by construction.
   threads and hash are sent only when the engine declares them in its `uci` reply, so Lc0 is never
   sent `UCI_Elo`.
   - *Rejected:* one dropdown for the whole tab. Two engines can play each other only when each side has
-    its own choice.- **The engine receives the whole game, not a FEN snapshot.** Before each search the board builds
+    its own choice.
+- **Closing never waits for an engine to finish thinking.** Closing the tab first sends `stop` to
+  every engine that is set up for a side; an engine answers with its `bestmove` at once, and the search
+  thread then ends. An engine that has not answered within a second is killed, which also ends the
+  thread's pending read, so the thread always finishes. Only after that are the engines released.
+  Release is itself bounded: `quit`, one second to leave, then a kill.
+  - *Rejected:* joining the search thread before sending `stop` (the old order: closing waited for the
+    whole search, which at depth 25 is minutes); a timed join without a kill (the thread is blocked in
+    a read, so the join could never complete).
+  - Engine slots are guarded by one lock, and an engine is destroyed only after it has been cleared from
+    its slot, so a shutdown never reaches an engine that has already been freed.
+- **The engine receives the whole game, not a FEN snapshot.** Before each search the board builds
   `position fen <start FEN> moves <every UCI move>`, snapshots it on the GUI thread, and passes the
   copy to the engine worker. Replaying the moves is what lets the engine apply threefold repetition
   and the fifty-move rule; a bare current FEN carries neither. The move list is the board widget's
@@ -84,6 +95,10 @@ Both colours use it, so their panels are identical by construction.
 
 ## Known limitations
 
+- **A force-quit cannot run cleanup.** Patricia-5, Stockfish and Lc0 all exit when the app dies, because
+  the OS closes their input and they stop on end-of-input even mid-search. An engine that does not read
+  its input while it searches survives a force-quit and keeps thinking until its search ends. A normal
+  close still stops it within about a second.
 - **The clocks are not given to the engine.** The clocks run, but the engine's search stays
   depth-limited.
 - **Maia 1100 (Lc0) ignores the strength controls.** Its strength comes from the weights file and its

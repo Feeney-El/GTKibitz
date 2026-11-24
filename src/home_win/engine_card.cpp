@@ -2,9 +2,24 @@
 
 #include "color_utils.h"
 
+namespace {
+constexpr int kActivityIndicatorSize = 24;
+constexpr unsigned int kActivityFrameIntervalMs = 40;
+}
+
 EngineCard::EngineCard(const std::string& engine_name, const std::string& color_hex)
     : m_engine_name(engine_name) {
-    set_label(engine_name);
+    m_title_label.set_text(engine_name);
+    m_title_row.append(m_activity_image);
+    m_title_row.append(m_title_label);
+    set_label_widget(m_title_row);
+    m_activity_image.set_size_request(kActivityIndicatorSize, kActivityIndicatorSize);
+    m_activity_image.set_visible(false);
+    GError* load_error = nullptr;
+    m_activity_animation = gdk_pixbuf_animation_new_from_file(
+        "static/gifs/Dual Ball@1x-1.0s-200px-200px.gif", &load_error);
+    if (load_error) g_error_free(load_error);
+
     set_child(m_body);
     m_body.set_margin(8);
 
@@ -25,9 +40,23 @@ EngineCard::EngineCard(const std::string& engine_name, const std::string& color_
     m_button.set_halign(Gtk::Align::START);
     m_button.signal_clicked().connect(sigc::mem_fun(*this, &EngineCard::on_button_clicked));
 
+    m_plot_button.set_tooltip_text("Plot this engine's evaluation in the chart below");
+    m_plot_button.signal_toggled().connect(sigc::mem_fun(*this, &EngineCard::on_plot_toggled));
+    m_settings_button.signal_clicked().connect(sigc::mem_fun(*this, &EngineCard::on_settings_clicked));
+
+    m_buttons.append(m_button);
+    m_buttons.append(m_plot_button);
+    m_buttons.append(m_settings_button);
+    m_buttons.set_halign(Gtk::Align::START);
+
     m_body.append(m_color_row);
     m_body.append(m_status);
-    m_body.append(m_button);
+    m_body.append(m_buttons);
+}
+
+EngineCard::~EngineCard() {
+    stop_activity_animation();
+    if (m_activity_animation) g_object_unref(m_activity_animation);
 }
 
 std::string EngineCard::color_hex() const {
@@ -42,6 +71,8 @@ void EngineCard::set_color(const std::string& color_hex) {
 
 void EngineCard::set_running(bool running) {
     m_button.set_label(running ? "Stop engine" : "Start engine");
+    if (running) start_activity_animation();
+    else stop_activity_animation();
 }
 
 void EngineCard::set_status(const std::string& text) {
@@ -54,4 +85,65 @@ void EngineCard::on_color_changed() {
 
 void EngineCard::on_button_clicked() {
     m_toggle_requested(m_engine_name);
+}
+
+void EngineCard::on_plot_toggled() {
+    m_plot_toggled(m_engine_name, m_plot_button.get_active());
+}
+
+void EngineCard::on_settings_clicked() {
+    m_settings_requested(m_engine_name);
+}
+
+void EngineCard::start_activity_animation() {
+    if (!m_activity_animation || m_activity_iter) return;
+    GTimeVal start_time{};
+    const gint64 now = g_get_real_time();
+    start_time.tv_sec = now / G_USEC_PER_SEC;
+    start_time.tv_usec = now % G_USEC_PER_SEC;
+    m_activity_iter = gdk_pixbuf_animation_get_iter(m_activity_animation, &start_time);
+    if (!m_activity_iter) return;
+
+    m_activity_image.set_visible(true);
+    show_activity_frame();
+    m_activity_connection = Glib::signal_timeout().connect(
+        sigc::mem_fun(*this, &EngineCard::advance_activity_animation), kActivityFrameIntervalMs);
+}
+
+void EngineCard::stop_activity_animation() {
+    m_activity_connection.disconnect();
+    if (m_activity_iter) {
+        g_object_unref(m_activity_iter);
+        m_activity_iter = nullptr;
+    }
+    m_activity_image.set_visible(false);
+}
+
+bool EngineCard::advance_activity_animation() {
+    if (!m_activity_iter) return false;
+    GTimeVal now_time{};
+    const gint64 now = g_get_real_time();
+    now_time.tv_sec = now / G_USEC_PER_SEC;
+    now_time.tv_usec = now % G_USEC_PER_SEC;
+    if (gdk_pixbuf_animation_iter_advance(m_activity_iter, &now_time)) show_activity_frame();
+    return true;
+}
+
+void EngineCard::show_activity_frame() {
+    if (!m_activity_iter) return;
+    GdkPixbuf* frame = gdk_pixbuf_animation_iter_get_pixbuf(m_activity_iter);
+    if (!frame) return;
+    GdkPixbuf* scaled = gdk_pixbuf_scale_simple(
+        frame, kActivityIndicatorSize, kActivityIndicatorSize, GDK_INTERP_BILINEAR);
+    if (!scaled) return;
+    const GdkMemoryFormat format = gdk_pixbuf_get_has_alpha(scaled)
+        ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8;
+    GBytes* pixels = g_bytes_new(gdk_pixbuf_get_pixels(scaled), gdk_pixbuf_get_byte_length(scaled));
+    GdkTexture* texture = gdk_memory_texture_new(
+        gdk_pixbuf_get_width(scaled), gdk_pixbuf_get_height(scaled), format, pixels,
+        gdk_pixbuf_get_rowstride(scaled));
+    g_bytes_unref(pixels);
+    gtk_image_set_from_paintable(m_activity_image.gobj(), GDK_PAINTABLE(texture));
+    g_object_unref(texture);
+    g_object_unref(scaled);
 }

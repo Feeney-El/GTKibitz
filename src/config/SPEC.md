@@ -24,14 +24,19 @@ engine before it is saved (`src/engines/engine_probe.{h,cpp}`).
 ## Schema
 
 ```json
-{ "version": 1, "engines": [ { "name": "...", "path": "...", "options": { "Name": "value" }, "go": "go depth {depth}", "color": "#1A73E8" } ] }
+{ "version": 1, "engines": [ { "name": "...", "path": "...", "options": { "Name": "value" }, "go": "go depth {depth}", "color": "#1A73E8", "analyze_live": { "mode": "unlimited", "value": 0 }, "analyze_evaluation": { "mode": "engine-default", "value": 0 } } ] }
 ```
 
 - `name` is the identity an engine is known by in the app; it is unique.
 - `options` are `setoption` values. They are sent only when the engine declares the option in its `uci`
   reply, so a value that one engine understands and another does not is harmless.
-- `go` is the search command a Play side sends; `{depth}` takes that side's Depth value. Analyze always
-  searches with `go infinite` and ignores it.
+- `go` is the search command a Play side sends; `{depth}` takes that side's Depth value. Analyze's
+  Evaluation mode uses it when that engine's Evaluation limit is set to Configured command.
+- `analyze_live` and `analyze_evaluation` are optional, per-engine Analyze search limits. Modes are
+  `unlimited`, `depth`, `nodes`, or `time` (milliseconds); live analysis defaults to `unlimited`, and
+  Evaluation defaults to `engine-default` (the existing configured `go` command), preserving behavior for older configs.
+  Explicit limits build standard UCI `go depth`, `go nodes`, or `go movetime` commands without changing
+  the Play `go` command.
 - `color` is the `#RRGGBB` colour of that engine's best-move arrow in Analyze. It is filled from a
   palette when missing and written back when the user picks a new one.
 
@@ -58,4 +63,5 @@ engine before it is saved (`src/engines/engine_probe.{h,cpp}`).
 
 - The path is fixed at build time. Moving the built app away from the project does not move the config.
 - Editing an engine's path or options is done by removing it and adding it again.
-- The registry holds no per-engine settings beyond `options` and `go`.
+- Per-engine settings include UCI `options`, the Play `go` command, the Analyze live/Evaluation limits,
+  and the Analyze arrow colour.

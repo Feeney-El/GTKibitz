@@ -3,10 +3,14 @@
 #include "src/home_win/engine_card.h"
 #include "src/home_win/eval_plot_widget.h"
 #include "src/config/app_config.h"
+#include "move_tree.h"
+#include "move_list_view.h"
 #include <gtkmm.h>
 #include <gtkmm/paned.h>
 
 #include <condition_variable>
+#include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -25,13 +29,21 @@ struct EvalResult {
     bool mate = false;
     int mate_moves = 0;
     std::string best_move;
+    // One ply of a whole-game walk, not the live search of the position on the board.
+    bool walk = false;
+    int walk_id = 0;
 };
 
+// One search for the worker to run: the position and the `go` line selected by that engine's
+// live-analysis or whole-game Evaluation settings.
 struct EvalRequest {
     std::string fen;
     int ply = 0;
     // Full UCI position command (start FEN + UCI moves), snapshotted on the UI thread.
     std::string position_cmd;
+    std::string go_cmd;
+    bool walk = false;
+    int walk_id = 0;
 };
 
 // One running analysis, paired one-to-one with a card in the engine pane. Each run owns its own
@@ -49,11 +61,22 @@ struct EngineRun {
     std::mutex mutex;
     std::condition_variable cv;
     bool stop = false;
-    bool has_request = false;
     bool searching = false;
     bool has_result = false;
-    EvalRequest request;
+    // Set when `stop` is sent to cut a search short, so its bestmove posts no score: the search it
+    // was replaced by is already queued.
+    bool cut_short = false;
+    // What this engine still owes, in order: the live position, or one entry per ply of a walk.
+    // Only the worker pops it; the GUI thread replaces it under `mutex`.
+    std::deque<EvalRequest> queue;
     EvalResult result;
+
+    // The whole-game walk in progress. `walk_total` is 0 when there is none, which is also what
+    // tells a position change to leave a walking engine alone. The id separates walks, so a result
+    // from the walk a restart replaced is not counted into the new one.
+    int walk_total = 0;
+    int walk_done = 0;
+    int walk_id = 0;
 
     // Latest scored line, kept for the card, the arrow and the summary line.
     bool has_score = false;
@@ -62,6 +85,11 @@ struct EngineRun {
     bool mate = false;
     int mate_moves = 0;
     std::string best_move;
+
+    // The card's Evaluation toggle. The history it plots is the last score per ply, kept so a walk
+    // can show its curve while it runs and so untoggling does not lose what was already scored.
+    bool plotted = false;
+    std::map<int, int> eval_by_ply;
 };
 
 class AnalyzeTab : public Gtk::Box  {
@@ -74,12 +102,17 @@ public:
 protected:
     void on_load_fen();
     void show_fen_status(const std::string& message, bool ok);
+    void on_load_pgn();
     void on_board_move_played(const std::string& uci_move);
 
     void request_evaluation_all();
     void refresh_arrows();
     void on_evaluation_finished();
     void on_engine_toggled(const std::string& name);
+    void on_engine_settings_requested(const std::string& name);
+    void on_settings_limit_changed();
+    void on_settings_cancelled();
+    void on_settings_saved();
     void on_flip_clicked();
     void sync_right_split();
     // Inputs of the last sync_right_split(): pane height and cards' natural height.
@@ -89,13 +122,23 @@ protected:
     void on_engine_colors_changed();
     void refresh_engine_cards();
     void update_move_list();
+    void on_move_selected(MoveNode* node);
+    void on_engine_plot_toggled(const std::string& name, bool plotted);
+    // Pushes the plotted engines' histories into the chart, and names them once there is more
+    // than one curve.
+    void rebuild_plot();
+    void reset_plot_history();
     void update_eval_status();
 
     EngineRun* find_run(const std::string& name);
-    void start_run(EngineRun& run);
+    // The search of the position on the board, as a request the worker can run.
+    EvalRequest live_request(const EngineRun& run) const;
+    // Starts the engine if needed, then queues the whole main line for it to score.
+    void start_walk(EngineRun& run);
+    void start_run(EngineRun& run, bool queue_live = true);
     void stop_run(EngineRun& run);
     void eval_worker(EngineRun& run);
-    void stream_search(EngineRun& run, const std::string& fen, int ply);
+    void stream_search(EngineRun& run, const EvalRequest& request);
 
     ChessboardWidget m_board_analyze;
     Gtk::Paned m_analyze_pane{Gtk::Orientation::HORIZONTAL};
@@ -112,13 +155,30 @@ protected:
     Gtk::Box m_engine_list{Gtk::Orientation::VERTICAL, 6};
     std::vector<std::unique_ptr<EngineRun>> m_runs;
 
+    // One reusable compact dialog, populated from the selected engine's persisted limits.
+    Gtk::Window m_settings_window;
+    Gtk::Box m_settings_body{Gtk::Orientation::VERTICAL, 10};
+    Gtk::Label m_settings_engine_label;
+    Gtk::Box m_live_limit_row{Gtk::Orientation::HORIZONTAL, 8};
+    Gtk::Label m_live_limit_label{"Live analysis"};
+    Gtk::ComboBoxText m_live_limit_mode;
+    Gtk::SpinButton m_live_limit_value;
+    Gtk::Box m_evaluation_limit_row{Gtk::Orientation::HORIZONTAL, 8};
+    Gtk::Label m_evaluation_limit_label{"Whole-game Evaluation"};
+    Gtk::ComboBoxText m_evaluation_limit_mode;
+    Gtk::SpinButton m_evaluation_limit_value;
+    Gtk::Label m_settings_error;
+    Gtk::Box m_settings_buttons{Gtk::Orientation::HORIZONTAL, 8};
+    Gtk::Button m_settings_cancel{"Cancel"};
+    Gtk::Button m_settings_save{"Save"};
+    EngineRun* m_settings_run = nullptr;
+
     // Move list under the PGN box: SAN for each move since the loaded position.
     Gtk::Label m_moves_title;
-    Gtk::Label m_moves_label;
+    MoveListView m_moves_view;
     Gtk::ScrolledWindow m_moves_scrolled;
-    std::string m_moves_start_fen;
-    std::string m_moves_last_fen;
-    std::vector<std::string> m_moves_san;
+    MoveTree m_tree;
+    MoveNode* m_current = nullptr;
 
     // Button pane above the inputs: board controls. New buttons are appended to m_button_pane.
     Gtk::Box m_button_pane{Gtk::Orientation::HORIZONTAL, 6};
@@ -132,13 +192,18 @@ protected:
     Gtk::Button m_fen_button{"Load"};
     Gtk::Label m_fen_status;
 
-    // PGN input — text only for now: loading a game is not implemented yet.
+    // PGN input: pasted text, loaded by the Load button.
     Gtk::Label m_pgn_label;
     Gtk::ScrolledWindow m_pgn_scrolled;
     Gtk::TextView m_pgn_view;
     Gtk::Button m_pgn_button{"Load"};
+    Gtk::Label m_pgn_status;
 
     Gtk::Label m_eval_status;
+    // Names the curves when more than one engine is plotted; hidden otherwise.
+    Gtk::Label m_plot_legend;
+    // Its markup as last set, so the frequent score-driven rebuilds do not re-lay it out.
+    std::string m_plot_legend_text;
     EvalPlotWidget m_eval_plot;
 
     // One dispatcher for all workers; each result is read from its run's own mutex.

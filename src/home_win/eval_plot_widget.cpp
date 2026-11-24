@@ -15,6 +15,16 @@ std::string pawns_label(int centipawns) {
     std::snprintf(buf, sizeof(buf), "%+.1f", centipawns / 100.0);
     return buf;
 }
+
+// Centred grey message in the plot area, for the states with nothing to draw yet.
+void plot_message(const Cairo::RefPtr<Cairo::Context>& cr, const std::string& text, double left,
+                  double plot_w, double top, double plot_h) {
+    cr->set_source_rgb(0.4, 0.4, 0.4);
+    Cairo::TextExtents ext;
+    cr->get_text_extents(text, ext);
+    cr->move_to(left + (plot_w - ext.width) / 2.0, top + plot_h / 2.0);
+    cr->show_text(text);
+}
 }
 
 EvalPlotWidget::EvalPlotWidget() {
@@ -22,17 +32,8 @@ EvalPlotWidget::EvalPlotWidget() {
     set_draw_func(sigc::mem_fun(*this, &EvalPlotWidget::on_draw));
 }
 
-void EvalPlotWidget::add_point(int ply, int white_centipawns) {
-    if (!m_points.empty() && m_points.back().first == ply) {
-        m_points.back().second = white_centipawns;
-    } else {
-        m_points.emplace_back(ply, white_centipawns);
-    }
-    queue_draw();
-}
-
-void EvalPlotWidget::clear() {
-    m_points.clear();
+void EvalPlotWidget::show(std::vector<Curve> curves) {
+    m_curves = std::move(curves);
     queue_draw();
 }
 
@@ -49,20 +50,25 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
 
     cr->set_font_size(10.0);
 
-    if (m_points.empty()) {
-        cr->set_source_rgb(0.4, 0.4, 0.4);
-        Cairo::TextExtents ext;
-        cr->get_text_extents("No evaluation yet", ext);
-        cr->move_to(left + (plot_w - ext.width) / 2.0, top + plot_h / 2.0);
-        cr->show_text("No evaluation yet");
+    if (m_curves.empty()) {
+        plot_message(cr, "Press Evaluation on an engine card", left, plot_w, top, plot_h);
         return;
     }
 
+    // One set of axes for every curve: the widest ply and the largest swing of them all.
     int max_abs = 0;
     int max_ply = 1;
-    for (const auto& [ply, cp] : m_points) {
-        max_abs = std::max(max_abs, std::abs(std::clamp(cp, -kPlotCap, kPlotCap)));
-        max_ply = std::max(max_ply, ply);
+    int point_count = 0;
+    for (const auto& curve : m_curves) {
+        for (const auto& [ply, cp] : curve.points) {
+            max_abs = std::max(max_abs, std::abs(std::clamp(cp, -kPlotCap, kPlotCap)));
+            max_ply = std::max(max_ply, ply);
+            ++point_count;
+        }
+    }
+    if (point_count == 0) {
+        plot_message(cr, "No scores yet", left, plot_w, top, plot_h);
+        return;
     }
     const int half = std::min(kPlotCap, std::max(200, ((max_abs + 199) / 200) * 200));
 
@@ -93,34 +99,7 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
         cr->show_text(label);
     }
 
-    // Area between the curve and the zero line: white where White is ahead, black where Black is.
     const double zero_y = y_of(0);
-    auto fill_region = [&](const std::vector<std::pair<double, double>>& pts, double shade) {
-        cr->move_to(pts[0].first, pts[0].second);
-        for (size_t k = 1; k < pts.size(); ++k) cr->line_to(pts[k].first, pts[k].second);
-        cr->close_path();
-        cr->set_source_rgb(shade, shade, shade);
-        cr->fill();
-    };
-    for (size_t i = 0; i + 1 < m_points.size(); ++i) {
-        const int ca = std::clamp(m_points[i].second, -half, half);
-        const int cb = std::clamp(m_points[i + 1].second, -half, half);
-        if (ca == 0 && cb == 0) continue;
-
-        const double xa = x_of(m_points[i].first);
-        const double xb = x_of(m_points[i + 1].first);
-        const double ya = y_of(ca);
-        const double yb = y_of(cb);
-
-        if ((ca > 0 && cb < 0) || (ca < 0 && cb > 0)) {
-            const double t = static_cast<double>(ca) / (ca - cb);
-            const double xm = xa + t * (xb - xa);
-            fill_region({{xa, zero_y}, {xa, ya}, {xm, zero_y}}, ca > 0 ? 1.0 : 0.0);
-            fill_region({{xm, zero_y}, {xb, yb}, {xb, zero_y}}, cb > 0 ? 1.0 : 0.0);
-        } else {
-            fill_region({{xa, zero_y}, {xa, ya}, {xb, yb}, {xb, zero_y}}, (ca + cb) > 0 ? 1.0 : 0.0);
-        }
-    }
 
     cr->set_source_rgba(0.0, 0.0, 0.0, 0.5);
     cr->set_line_width(0.5);
@@ -128,18 +107,23 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
     cr->line_to(left + plot_w, zero_y);
     cr->stroke();
 
-    cr->set_source_rgb(0.5, 0.5, 0.5);
-    cr->set_line_width(1.5);
-    for (size_t i = 0; i < m_points.size(); ++i) {
-        const double x = x_of(m_points[i].first);
-        const double y = y_of(m_points[i].second);
-        if (i == 0) cr->move_to(x, y);
-        else cr->line_to(x, y);
-    }
-    cr->stroke();
+    for (const auto& curve : m_curves) {
+        if (curve.points.empty()) continue;
 
-    for (const auto& [ply, cp] : m_points) {
-        cr->arc(x_of(ply), y_of(cp), 2.5, 0.0, kTwoPi);
-        cr->fill();
+        cr->set_source_rgba(curve.color.get_red(), curve.color.get_green(), curve.color.get_blue(),
+                            curve.color.get_alpha());
+        cr->set_line_width(1.5);
+        for (size_t i = 0; i < curve.points.size(); ++i) {
+            const double x = x_of(curve.points[i].first);
+            const double y = y_of(curve.points[i].second);
+            if (i == 0) cr->move_to(x, y);
+            else cr->line_to(x, y);
+        }
+        cr->stroke();
+
+        for (const auto& [ply, cp] : curve.points) {
+            cr->arc(x_of(ply), y_of(cp), 2.5, 0.0, kTwoPi);
+            cr->fill();
+        }
     }
 }
