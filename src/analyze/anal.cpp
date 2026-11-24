@@ -127,6 +127,22 @@ std::string go_command(const SearchLimit& limit) {
     return "go infinite";
 }
 
+std::string build_evaluation_cache_key(const EngineEntry& engine, const std::string& go_cmd,
+                                      const std::vector<EvalRequest>& requests) {
+    std::ostringstream key;
+    key << std::quoted(engine.name) << '\n' << std::quoted(engine.path) << '\n'
+        << std::quoted(engine.go) << '\n' << static_cast<int>(engine.evaluation_limit.mode) << ':'
+        << engine.evaluation_limit.value << '\n' << std::quoted(go_cmd) << '\n';
+    for (const auto& [name, value] : engine.options) {
+        key << std::quoted(name) << '=' << std::quoted(value) << '\n';
+    }
+    for (const auto& request : requests) {
+        key << request.ply << ':' << std::quoted(request.fen) << ':'
+            << std::quoted(request.position_cmd) << '\n';
+    }
+    return key.str();
+}
+
 } // namespace
 
 AnalyzeTab::AnalyzeTab() {
@@ -556,12 +572,14 @@ void AnalyzeTab::reset_plot_history() {
     for (auto& run : m_runs) {
         if (run->walk_total > 0) stop_run(*run);
         run->eval_by_ply.clear();
+        run->evaluation_cache_complete = false;
+        run->evaluation_cache_key.clear();
     }
     rebuild_plot();
 }
 
-// Evaluation asks for the game's curve, so a press walks the whole main line; untoggling drops the
-// curve and, when a walk was still running, the engine that was walking it.
+// Evaluation controls curve visibility. A matching completed walk is reused; otherwise start_walk
+// evaluates the current main line. Untoggling an in-progress walk cancels it and stops its engine.
 void AnalyzeTab::on_engine_plot_toggled(const std::string& name, bool plotted) {
     EngineRun* run = find_run(name);
     if (!run) return;
@@ -583,9 +601,6 @@ EvalRequest AnalyzeTab::live_request(const EngineRun& run) const {
 // The game as played: the loaded position first, then one position per main-line move. Each search
 // uses the selected Evaluation limit, or Setup's configured command when that mode is selected.
 void AnalyzeTab::start_walk(EngineRun& run) {
-    if (!run.engine) start_run(run, false);
-    if (!run.engine) return; // no binary: the card already says so
-
     std::vector<EvalRequest> requests;
     const std::string root_fen = m_tree.root_fen();
     const SearchLimit& limit = run.entry.evaluation_limit;
@@ -602,7 +617,24 @@ void AnalyzeTab::start_walk(EngineRun& run) {
         request.walk = true;
         requests.push_back(std::move(request));
     }
+    const std::string cache_key = build_evaluation_cache_key(run.entry, go_cmd, requests);
     const int total = static_cast<int>(requests.size());
+
+    if (run.evaluation_cache_complete && run.evaluation_cache_key == cache_key) {
+        run.card->set_status("Analysed " + std::to_string(total) + " positions");
+        rebuild_plot();
+        return;
+    }
+
+    if (run.evaluation_cache_key != cache_key) {
+        run.eval_by_ply.clear();
+        rebuild_plot();
+    }
+    run.evaluation_cache_key = cache_key;
+    run.evaluation_cache_complete = false;
+
+    if (!run.engine) start_run(run, false);
+    if (!run.engine) return; // no binary: the card already says so
 
     {
         std::lock_guard<std::mutex> lock(run.mutex);
@@ -962,6 +994,7 @@ void AnalyzeTab::on_evaluation_finished() {
     // A finished walk leaves the engine nothing to do: it quits, and the curve stays on the chart.
     for (EngineRun* run : walks_done) {
         const int total = run->walk_total;
+        run->evaluation_cache_complete = true;
         stop_run(*run);
         run->card->set_status("Analysed " + std::to_string(total) + " positions");
     }

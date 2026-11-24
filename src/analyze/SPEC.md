@@ -62,9 +62,12 @@ pasted PGN is read into the same move tree.
   bounded by the selected Evaluation limit. The default uses the engine's configured `go` command from
   `config.json` with `{depth}` filled in at 15, so `go depth 15` and Maia's `go nodes 1` remain as configured;
   explicit limits use `go depth`, `go nodes`, or `go movetime`. Until it ends, a walk owns that engine:
-  a position change does not pre-empt it, and untoggling
-  cancels it, which stops the engine as well. The card and the status line count the plies as they
-  are scored, and a finished walk leaves the card reading "Analysed N positions".
+  a position change does not pre-empt it, and untoggling cancels it, which stops the engine as well.
+  The card and status line count the plies as they are scored, and a finished walk leaves the card
+  reading "Analysed N positions". A completed curve is cached for the current session against its ordered
+  game positions, Evaluation limit, engine path, and UCI options. Untoggling only hides a completed curve;
+  re-toggling with the same cache key restores it without launching the engine. A changed game or
+  evaluation configuration starts a fresh walk. An incomplete/canceled walk is never treated as complete.
 - **Sign.** UCI reports the score from the side to move. The tab converts it to White's point of view
   before it reaches the bar and plot, so the bar and plot never need to know whose turn it is.
 - **Mate.** A forced mate is reported to the bar as a mate, which fills it completely for the winner;
@@ -106,8 +109,9 @@ pasted PGN is read into the same move tree.
   on, is drawn in that engine's arrow colour (`EvalPlotWidget`,
   `src/home_win/eval_plot_widget.{h,cpp}`), and shares one set of axes with the others, so engines can
   be compared ply by ply. Under it is the engine's last score per ply; it survives untoggling and the
-  engine stopping, because untoggling only hides the curve, and a press walks the game again and
-  overwrites each ply as the answers arrive. Before any toggle is pressed the chart says so instead of
+  engine stopping, because untoggling only hides the curve. Re-toggling reuses a completed matching
+  walk; otherwise it walks the game and overwrites each ply as answers arrive. The cache lasts only for
+  the current session. Before any toggle is pressed the chart says so instead of
   drawing, and the toggle state is not saved in `config.json` — every session starts empty.
 - **Chart style.** One coloured line per engine, a dot at each scored ply, on a plain white background;
   the zero line is the only reference line and there are no grid lines. There is no area fill: the

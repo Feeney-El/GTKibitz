@@ -90,6 +90,10 @@ struct EngineRun {
     // can show its curve while it runs and so untoggling does not lose what was already scored.
     bool plotted = false;
     std::map<int, int> eval_by_ply;
+    // Only a fully completed walk can be reused. The key binds the curve to the game, engine,
+    // and Evaluation search command that produced it.
+    bool evaluation_cache_complete = false;
+    std::string evaluation_cache_key;
 };
 
 class AnalyzeTab : public Gtk::Box  {
