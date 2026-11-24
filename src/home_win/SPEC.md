@@ -90,7 +90,8 @@ and click mapping both use that layout.
   a forced mate, passed with `mate = true`, fills the bar completely. With no evaluation it is grey.
 - The drawn value eases toward the latest score (about 160 ms), so a stream of refinements glides rather
   than jumping.
-- `set_fen()` clears the evaluation, so a new position starts from grey. `play_move()` keeps the last score
+- `set_fen()` clears the evaluation, so a new position starts from grey. `set_fen(fen, true)` keeps it: the
+  Analyze tab uses that when the user selects a move in the list, so the bar glides from the last score. `play_move()` keeps the last score
   and the bar's drawn position: until the next score arrives the bar shows the previous position's value,
   then glides to the new one from where it is, not from zero.
 - The score label is drawn above the bar when White is ahead and below it otherwise. It reads the

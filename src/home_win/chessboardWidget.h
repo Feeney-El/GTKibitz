@@ -32,7 +32,9 @@ public:
     // Replaces the position. Returns false, leaving the board untouched, when the
     // FEN cannot be parsed into a legal position — the Rust side aborts the process
     // on such a FEN rather than reporting an error, so it must never reach it.
-    bool set_fen(const std::string& fen);
+    // keep_evaluation: the score and the bar's drawn position survive, so the bar glides from the
+    // last score to the next one. Used when moving through a known line, not for a new game.
+    bool set_fen(const std::string& fen, bool keep_evaluation = false);
     std::string get_fen() const { return m_fen; }
 
     // UCI "position" command built from the start of this board's history: the FEN the

@@ -354,6 +354,7 @@ AnalyzeTab::AnalyzeTab() {
     m_board_analyze.signal_move_played().connect(
         sigc::mem_fun(*this, &AnalyzeTab::on_board_move_played));
     m_eval_dispatcher.connect(sigc::mem_fun(*this, &AnalyzeTab::on_evaluation_finished));
+    m_eval_plot.signal_ply_clicked().connect(sigc::mem_fun(*this, &AnalyzeTab::on_plot_ply_clicked));
 
     m_eval_status.set_text("Start an engine to evaluate this position.");
 
@@ -646,6 +647,8 @@ void AnalyzeTab::start_walk(EngineRun& run) {
         }
         run.walk_total = total;
         run.walk_done = 0;
+        // The walk takes the engine over: a live arrow from an earlier search no longer applies.
+        run.best_move.clear();
         // Whatever the engine was searching is dead work now.
         if (run.searching) {
             run.cut_short = true;
@@ -654,6 +657,7 @@ void AnalyzeTab::start_walk(EngineRun& run) {
     }
     run.cv.notify_all();
     run.card->set_status("Analysing 0/" + std::to_string(total) + " positions");
+    refresh_arrows();
     rebuild_plot();
     update_eval_status();
 }
@@ -791,14 +795,26 @@ void AnalyzeTab::on_board_move_played(const std::string& uci_move) {
     request_evaluation_all();
 }
 
+// The curve's plies are the main line (walk order), so the ply names one main-line node.
+void AnalyzeTab::on_plot_ply_clicked(int ply) {
+    MoveNode* node = m_tree.root();
+    for (int i = 0; i < ply && node && !node->children.empty(); ++i) {
+        node = node->children.front().get();
+    }
+    if (node) on_move_selected(node);
+}
+
 void AnalyzeTab::update_move_list() {
     m_moves_view.show(m_tree.root(), m_current);
+    // Every selection change goes through here, so the chart's solid line follows the move list.
+    m_eval_plot.set_current_ply(m_current ? m_current->ply : -1);
 }
 
 void AnalyzeTab::on_move_selected(MoveNode* node) {
     m_current = node;
     m_ply = node->ply;
-    m_board_analyze.set_fen(node->fen);
+    // Moving through the line keeps the bar where it was; the next score glides it to the new value.
+    m_board_analyze.set_fen(node->fen, true);
     update_move_list();
     request_evaluation_all();
 }
@@ -972,7 +988,8 @@ void AnalyzeTab::on_evaluation_finished() {
             // The bar, the arrow and the status line follow the position on the board only.
             if (!on_board) continue;
 
-            if (!result.best_move.empty()) run.best_move = result.best_move;
+            // A walk scores the board's position only for the curve; it never draws an arrow.
+            if (!result.walk && !result.best_move.empty()) run.best_move = result.best_move;
             run.has_score = true;
             run.depth = result.depth;
             run.white_centipawns = result.white_centipawns;

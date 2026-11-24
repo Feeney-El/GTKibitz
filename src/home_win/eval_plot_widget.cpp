@@ -3,11 +3,18 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <set>
 #include <string>
+
+#include <gdkmm/cursor.h>
+#include <gtkmm/eventcontrollermotion.h>
+#include <gtkmm/gestureclick.h>
 
 namespace {
 constexpr int kPlotCap = 1000;
 constexpr double kTwoPi = 6.283185307179586;
+// How far, in pixels, the pointer may be from a ply's x and still pick it.
+constexpr double kHitRadius = 12.0;
 
 std::string pawns_label(int centipawns) {
     if (centipawns == 0) return "0";
@@ -30,14 +37,75 @@ void plot_message(const Cairo::RefPtr<Cairo::Context>& cr, const std::string& te
 EvalPlotWidget::EvalPlotWidget() {
     set_size_request(-1, 180);
     set_draw_func(sigc::mem_fun(*this, &EvalPlotWidget::on_draw));
+
+    auto motion = Gtk::EventControllerMotion::create();
+    motion->signal_motion().connect(sigc::mem_fun(*this, &EvalPlotWidget::on_motion));
+    motion->signal_leave().connect(sigc::mem_fun(*this, &EvalPlotWidget::on_leave));
+    add_controller(motion);
+
+    auto click = Gtk::GestureClick::create();
+    click->signal_pressed().connect(sigc::mem_fun(*this, &EvalPlotWidget::on_pressed));
+    add_controller(click);
+}
+
+void EvalPlotWidget::set_current_ply(int ply) {
+    if (ply == m_current_ply) return;
+    m_current_ply = ply;
+    queue_draw();
 }
 
 void EvalPlotWidget::show(std::vector<Curve> curves) {
     m_curves = std::move(curves);
+    std::set<int> plies;
+    for (const auto& curve : m_curves) {
+        for (const auto& point : curve.points) plies.insert(point.first);
+    }
+    m_plies.assign(plies.begin(), plies.end());
+    m_hover_ply = -1;
     queue_draw();
 }
 
+double EvalPlotWidget::x_of_ply(int ply) const {
+    return m_layout.left + m_layout.plot_w * ply / m_layout.max_ply;
+}
+
+int EvalPlotWidget::ply_at(double x, double y) const {
+    if (!m_layout.valid || m_plies.empty()) return -1;
+    if (y < m_layout.top || y > m_layout.top + m_layout.plot_h) return -1;
+    int best = -1;
+    double best_distance = kHitRadius;
+    for (int ply : m_plies) {
+        const double distance = std::abs(x_of_ply(ply) - x);
+        if (distance < best_distance) {
+            best_distance = distance;
+            best = ply;
+        }
+    }
+    return best;
+}
+
+void EvalPlotWidget::on_motion(double x, double y) {
+    const int ply = ply_at(x, y);
+    set_cursor(ply >= 0 ? Gdk::Cursor::create("pointer") : Glib::RefPtr<Gdk::Cursor>());
+    if (ply == m_hover_ply) return;
+    m_hover_ply = ply;
+    queue_draw();
+}
+
+void EvalPlotWidget::on_leave() {
+    set_cursor(Glib::RefPtr<Gdk::Cursor>());
+    if (m_hover_ply < 0) return;
+    m_hover_ply = -1;
+    queue_draw();
+}
+
+void EvalPlotWidget::on_pressed(int, double x, double y) {
+    const int ply = ply_at(x, y);
+    if (ply >= 0) m_ply_clicked.emit(ply);
+}
+
 void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height) {
+    m_layout.valid = false;
     if (width <= 0 || height <= 0) return;
 
     cr->set_source_rgb(1.0, 1.0, 1.0);
@@ -70,9 +138,12 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
         plot_message(cr, "No scores yet", left, plot_w, top, plot_h);
         return;
     }
+    // The axis reaches the selected ply, so its line is on the chart even past the last score.
+    if (m_current_ply >= 0) max_ply = std::max(max_ply, m_current_ply);
     const int half = std::min(kPlotCap, std::max(200, ((max_abs + 199) / 200) * 200));
+    m_layout = Layout{true, left, top, plot_w, plot_h, max_ply};
 
-    auto x_of = [&](int ply) { return left + plot_w * ply / max_ply; };
+    auto x_of = [&](int ply) { return x_of_ply(ply); };
     auto y_of = [&](int cp) {
         const int c = std::clamp(cp, -half, half);
         return top + plot_h * (half - c) / (2.0 * half);
@@ -124,6 +195,37 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
         for (const auto& [ply, cp] : curve.points) {
             cr->arc(x_of(ply), y_of(cp), 2.5, 0.0, kTwoPi);
             cr->fill();
+        }
+    }
+
+    // The selected ply: a solid line, following the move list selection.
+    if (m_current_ply >= 0) {
+        const double cx = x_of(m_current_ply);
+        cr->set_source_rgba(0.0, 0.0, 0.0, 0.8);
+        cr->set_line_width(1.5);
+        cr->move_to(cx, top);
+        cr->line_to(cx, top + plot_h);
+        cr->stroke();
+    }
+
+    // Hovered ply: a thin vertical guide, and a ring on each curve's point at that ply.
+    if (m_hover_ply >= 0) {
+        const double hx = x_of(m_hover_ply);
+        cr->set_source_rgba(0.0, 0.0, 0.0, 0.35);
+        cr->set_line_width(1.0);
+        cr->move_to(hx, top);
+        cr->line_to(hx, top + plot_h);
+        cr->stroke();
+
+        for (const auto& curve : m_curves) {
+            for (const auto& [ply, cp] : curve.points) {
+                if (ply != m_hover_ply) continue;
+                cr->set_source_rgba(curve.color.get_red(), curve.color.get_green(),
+                                    curve.color.get_blue(), 1.0);
+                cr->set_line_width(2.0);
+                cr->arc(hx, y_of(cp), 5.0, 0.0, kTwoPi);
+                cr->stroke();
+            }
         }
     }
 }

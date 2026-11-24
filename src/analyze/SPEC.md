@@ -117,6 +117,13 @@ pasted PGN is read into the same move tree.
   the zero line is the only reference line and there are no grid lines. There is no area fill: the
   white/black band was dropped with the single-curve chart, once the chart became a comparison of
   engines. A one-line legend above the chart names the colours when more than one curve is shown.
+- **Point picking.** Moving the pointer near a scored ply (within 12 px of its x) draws a thin vertical
+  guide across the plot and rings that ply's point on each curve; the pointer becomes a hand. Clicking
+  moves the board to that ply on the main line, as the move tree's main line numbers its plies, and
+  the curve is unchanged. Ply 0 is the loaded position.
+- **Selected ply.** A solid dark vertical line marks the ply of the move selected in the move list, and
+  moves with every selection change. The axis extends to that ply, so the line shows even past the last
+  score.
 
 ## Decisions
 

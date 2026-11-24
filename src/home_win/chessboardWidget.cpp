@@ -114,7 +114,7 @@ void ChessboardWidget::load_pieces() {
     }
 }
 
-bool ChessboardWidget::set_fen(const std::string& fen) {
+bool ChessboardWidget::set_fen(const std::string& fen, bool keep_evaluation) {
     // Validate first: the Rust side aborts the process on a FEN it cannot parse,
     // so an unreadable one must never be stored or reach generate_valid_move.
     std::vector<uint8_t> probe(128);
@@ -137,7 +137,7 @@ bool ChessboardWidget::set_fen(const std::string& fen) {
     clear_selection();
     // A new position has no last move: drop the previous one's highlight.
     m_uci_move_list.clear();
-    clear_evaluation();
+    if (!keep_evaluation) clear_evaluation();
     queue_draw();
 
     return true;

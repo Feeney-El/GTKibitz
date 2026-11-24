@@ -128,6 +128,8 @@ protected:
     void refresh_engine_cards();
     void update_move_list();
     void on_move_selected(MoveNode* node);
+    // A click on the curve: the board goes to the main-line position at that ply.
+    void on_plot_ply_clicked(int ply);
     void on_engine_plot_toggled(const std::string& name, bool plotted);
     // Pushes the plotted engines' histories into the chart, and names them once there is more
     // than one curve.
