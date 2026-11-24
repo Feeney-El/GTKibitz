@@ -58,7 +58,7 @@ pasted PGN is read into the same move tree.
   replaces the current search, and saving changed settings restarts an active engine on the current position.
 - **Whole-game walk.** A card's **Evaluation** toggle is one shot: it launches that engine if it is
   stopped, scores the game as played — the loaded position first, then one position per main-line
-  move, variations excluded — and stops the engine again once the last ply is answered. Each search is
+  move, variations excluded — and once the last ply is answered, the engine stays running as a live search of the board's position, so later clicks are scored. Each search is
   bounded by the selected Evaluation limit. The default uses the engine's configured `go` command from
   `config.json` with `{depth}` filled in at 15, so `go depth 15` and Maia's `go nodes 1` remain as configured;
   explicit limits use `go depth`, `go nodes`, or `go movetime`. Until it ends, a walk owns that engine:
@@ -92,7 +92,7 @@ pasted PGN is read into the same move tree.
   once per ply. A live result is dropped when the board's FEN or ply has moved on
   or the engine has been stopped, while a walk's result is always kept: it belongs to a ply the board
   may have left, and it is the curve's data. A checkmated position reports no score. Stopping an
-  engine (the card's button, the end of a walk, the destructor) clears its queue, sends `stop`, joins
+  engine (the card's button, the destructor) clears its queue, sends `stop`, joins
   the worker, and then quits the engine.
 - **Bar motion.** `ChessboardWidget` eases the bar toward each new score (about 160 ms), so refinements
   glide instead of jumping.
@@ -173,8 +173,8 @@ pasted PGN is read into the same move tree.
   engine, restarting live analysis on the current position or restarting an Evaluation walk from the
   beginning and replacing its partial curve. The card title shows the scaled dual-ball GIF while the
   process is active; its animation stops and hides when the process stops. The existing status line
-  continues to report startup and launch failures. Evaluation remains a one-shot walk, which is why that
-  toggle can start and later stop an engine on its own.
+  continues to report startup and launch failures. Evaluation is a one-shot walk: its toggle can start an
+  engine, and untoggling during a walk stops it. After a walk completes the engine keeps running live.
   - *Rejected:* saving the Evaluation toggle in `config.json` beside the arrow colour. A plot button
     that comes back pressed after a restart would be surprising, and the curve depends on the game
     that was loaded anyway.

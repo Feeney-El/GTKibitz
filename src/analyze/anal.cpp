@@ -1030,11 +1030,19 @@ void AnalyzeTab::on_evaluation_finished() {
     refresh_arrows();
     if (plot_changed) rebuild_plot();
 
-    // A finished walk leaves the engine nothing to do: it quits, and the curve stays on the chart.
+    // A finished walk hands its engine back to live analysis of the board's position, so later clicks
+    // are scored. The curve stays on the chart.
     for (EngineRun* run : walks_done) {
         const int total = run->walk_total;
         run->evaluation_cache_complete = true;
-        stop_run(*run);
+        {
+            std::lock_guard<std::mutex> lock(run->mutex);
+            run->walk_total = 0;
+            run->walk_done = 0;
+            run->queue.clear();
+            run->queue.push_back(live_request(*run));
+        }
+        run->cv.notify_all();
         run->card->set_status("Analysed " + std::to_string(total) + " positions");
     }
 
