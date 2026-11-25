@@ -5,7 +5,9 @@
 #include <glibmm/main.h>
 #include <gtkmm/eventcontrollermotion.h>
 #include <gtkmm/eventcontrollerkey.h>
+#include <gtkmm/gesture.h>
 #include <gtkmm/gestureclick.h>
+#include <gtkmm/shortcutcontroller.h>
 
 namespace {
 constexpr int kRuleGap = 6;
@@ -23,6 +25,16 @@ MoveListView::MoveListView() {
     // Non-editable, but still the thing that holds the keys: a click on a move focuses it.
     m_text.set_can_focus(true);
 
+    // The move menu: three items built by hand, so it needs no action group (see the spec).
+    m_menu.add_css_class("menu");
+    m_menu.set_has_arrow(false);
+    m_menu.set_parent(m_text);
+    m_menu.set_child(m_menu_box);
+    add_menu_item("Copy PGN until here", m_signal_copy_pgn);
+    add_menu_item("Remove move from here", m_signal_remove_from);
+    add_menu_item("Copy FEN now", m_signal_copy_fen);
+    m_menu.signal_closed().connect([this]() { m_menu_node = nullptr; });
+
     m_rules.set_can_target(false);
     m_rules.set_draw_func(sigc::mem_fun(*this, &MoveListView::draw_rules));
     m_rules.signal_resize().connect([this](int, int) { m_rules.queue_draw(); });
@@ -30,20 +42,40 @@ MoveListView::MoveListView() {
     set_child(m_text);
     add_overlay(m_rules);
 
-    auto click = Gtk::GestureClick::create();
+    m_click = Gtk::GestureClick::create();
+    m_click->set_button(GDK_BUTTON_PRIMARY);
     // Capture phase, and claim the sequence on press: the text view's own selection
     // gestures must never see it, or a click that drifts a few pixels starts dragging a
     // text selection across the move list. Claiming does not affect the keys (the view
     // still takes focus) and the wheel is not a gesture sequence.
-    click->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
-    click->signal_pressed().connect([this, click](int, double x, double y) {
-        click->set_state(Gtk::EventSequenceState::CLAIMED);
+    m_click->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
+    m_click->signal_pressed().connect([this](int, double x, double y) {
+        m_click->set_state(Gtk::EventSequenceState::CLAIMED);
         if (MoveNode* node = node_at(x, y)) {
             m_text.grab_focus();
             Glib::signal_idle().connect_once([this, node]() { m_signal_node_selected.emit(node); });
         }
     });
-    m_text.add_controller(click);
+    m_text.add_controller(m_click);
+
+    // A right click on a move selects it exactly as a left click does — the menu acts on what the
+    // board shows — and then opens the move menu there. Off a move there is no menu at all.
+    m_right_click = Gtk::GestureClick::create();
+    m_right_click->set_button(GDK_BUTTON_SECONDARY);
+    m_right_click->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
+    m_right_click->signal_pressed().connect([this](int, double x, double y) {
+        m_right_click->set_state(Gtk::EventSequenceState::CLAIMED);
+        MoveNode* node = node_at(x, y);
+        if (!node) return;
+        m_text.grab_focus();
+        // Select the move first, exactly as a left click does, and open the menu once that has
+        // rebuilt the list: a rebuild closes an open menu, so the menu has to come after it.
+        Glib::signal_idle().connect_once([this, node, x, y]() {
+            m_signal_node_selected.emit(node);
+            open_move_menu(node, x, y);
+        });
+    });
+    m_text.add_controller(m_right_click);
 
     auto keys = Gtk::EventControllerKey::create();
     keys->signal_key_pressed().connect(
@@ -55,9 +87,57 @@ MoveListView::MoveListView() {
         m_text.set_cursor(node_at(x, y) ? Gdk::Cursor::create("pointer") : Glib::RefPtr<Gdk::Cursor>());
     });
     m_text.add_controller(motion);
+
+    // Last: it walks the controllers, so everything this widget installs itself has to be in place.
+    drop_text_view_controllers();
+}
+
+MoveListView::~MoveListView() {
+    // Parented to the text view, so it goes before the members it lives beside.
+    m_menu.unparent();
+}
+
+void MoveListView::add_menu_item(const Glib::ustring& label, sigc::signal<void(MoveNode*)>& signal) {
+    auto* item = Gtk::make_managed<Gtk::Button>(label);
+    item->add_css_class("flat");
+    item->set_halign(Gtk::Align::FILL);
+    item->signal_clicked().connect([this, &signal]() {
+        MoveNode* node = m_menu_node;
+        if (!node) return;
+        // Close first: a removal rebuilds the buffer, and that forgets the move the menu was on.
+        m_menu.popdown();
+        signal.emit(node);
+    });
+    m_menu_box.append(*item);
+}
+
+void MoveListView::open_move_menu(MoveNode* node, double x, double y) {
+    m_menu_node = node;
+    m_menu.set_pointing_to(Gdk::Rectangle(static_cast<int>(x), static_cast<int>(y), 1, 1));
+    m_menu.popup();
+}
+
+void MoveListView::drop_text_view_controllers() {
+    auto controllers = m_text.observe_controllers();
+    std::vector<Glib::RefPtr<Gtk::EventController>> theirs;
+    for (guint i = 0; i < controllers->get_n_items(); ++i) {
+        auto object = controllers->get_object(i);
+        if (auto gesture = std::dynamic_pointer_cast<Gtk::Gesture>(object)) {
+            const bool ours = gesture.get() == m_click.get() || gesture.get() == m_right_click.get();
+            if (!ours) theirs.push_back(gesture);
+        } else if (auto shortcuts = std::dynamic_pointer_cast<Gtk::ShortcutController>(object)) {
+            theirs.push_back(shortcuts);
+        }
+    }
+    // Collected first: removing while iterating the live model would skip the next controller.
+    for (auto& controller : theirs) m_text.remove_controller(controller);
 }
 
 void MoveListView::show(MoveNode* root, const MoveNode* current) {
+    // The buffer is about to be rebuilt from a tree that may have changed under the menu.
+    if (m_menu.get_visible()) m_menu.popdown();
+    m_menu_node = nullptr;
+
     m_current = current;
     m_tag_nodes.clear();
     m_node_offsets.clear();

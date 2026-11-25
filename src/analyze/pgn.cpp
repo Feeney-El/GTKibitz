@@ -2,6 +2,7 @@
 
 #include "chess_logic_rs.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstring>
@@ -144,4 +145,25 @@ bool parse_pgn(const std::string& text, MoveTree& tree, std::string& error) {
         return false;
     }
     return true;
+}
+
+std::string movetext_until(const MoveNode* node) {
+    std::vector<const MoveNode*> path;
+    for (; node && node->parent; node = node->parent) path.push_back(node);
+    std::reverse(path.begin(), path.end());
+
+    std::string text;
+    const MoveNode* previous = nullptr;
+    for (const MoveNode* move : path) {
+        if (!text.empty()) text += ' ';
+        if (move->white) {
+            text += std::to_string(move->move_number) + ". ";
+        } else if (!previous || !previous->white) {
+            // A Black move that opens the line carries its number, as PGN writes it after a diagram.
+            text += std::to_string(move->move_number) + "... ";
+        }
+        text += move->san;
+        previous = move;
+    }
+    return text;
 }

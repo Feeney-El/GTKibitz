@@ -17,7 +17,8 @@ is chosen from one card per imported engine; any number of cards can run at once
 moves can be compared. Each card carries a colour picker for its arrow, saved per engine in
 `config.json`, and an **Evaluation** toggle that puts that engine's score on the curve below. The moves of the
 game on the board are shown under the PGN box as clickable moves, with alternatives indented below
-the move they replace; the arrow keys step back and forth through them once the list has focus. A
+the move they replace; the arrow keys step back and forth through them once the list has focus, and a
+move's right-click menu copies the game up to that move or cuts it off there. A
 pasted PGN is read into the same move tree.
 
 ## Boundary
@@ -94,6 +95,10 @@ pasted PGN is read into the same move tree.
   may have left, and it is the curve's data. A checkmated position reports no score. Stopping an
   engine (the card's button, the destructor) clears its queue, sends `stop`, joins
   the worker, and then quits the engine.
+- **Bar from the curve.** When the board sits on a main-line ply that a plotted (or any) engine has scored,
+  the bar shows that score at once, mate included, even with no engine running. Variations have no curve
+  point and show no stored score. With no stored score and no engine running, the bar is cleared; while an
+  engine runs, its live search sets the bar.
 - **Bar motion.** `ChessboardWidget` eases the bar toward each new score (about 160 ms), so refinements
   glide instead of jumping.
 - **Best-move arrow.** The first move of the `pv` in the latest scored line is drawn on the board as an
@@ -157,10 +162,31 @@ pasted PGN is read into the same move tree.
     a clicked one already is. The keys only emit a step request; `AnalyzeTab::step_move()` owns the
     tree navigation, and the evaluation plot's Left/Right call the same place, so both surfaces move
     the position identically.
-  - **The text is not selectable with the mouse.** The list claims the press on a capture-phase
-    `GtkGestureClick` before `GtkTextView`'s own selection gestures see it, so clicking a move and
-    drifting the pointer does not smear a text selection across the list. The view still takes focus
-    for Left/Right; the wheel is not part of a gesture sequence and still scrolls.
+  - **The text is not selectable with the mouse, and the text box's own menu is not there.** The
+    widget brings its own capture-phase click gestures and removes every gesture and keybinding
+    controller `GtkTextView` arrives with: claiming a press does not deny a gesture that is not in
+    our group, which is how the list used to smear a text selection and how GTK's Cut/Copy/Paste
+    popover kept appearing beside it. Focus, hit testing, the keys and the menu are the widget's own.
+    The wheel is not a gesture sequence and still scrolls.
+  - **Right click opens the move menu.** It selects the move first, exactly as a click does, then
+    opens a small popover of three items at the pointer; off a move there is no menu. A rebuild of
+    the list closes it, and both copies and a removal report on the PGN status line — the place the
+    tab already says what an input did.
+    - **Copy PGN until here** — the movetext of that move's branch, from the game's first move to that
+      one: `1. e4 e5 2. Nf3 Nc6`. No headers, no result and no variations, and a branch that starts
+      from a FEN keeps its real numbering (`27... Rb8`) instead of pretending to open the game.
+      Each move's number and side come from the move node, so no notation rule is re-derived.
+    - **Copy FEN now** — the FEN stored on that move: the position the board shows once the move is
+      selected.
+    - **Remove move from here** — deletes that move and every continuation below it; alternatives to
+      earlier moves survive. The position before it becomes the selected one, so board, list and
+      engines follow as they do for any other selection, and the curves are cleared with a running
+      walk cancelled, exactly as for a newly loaded game. The PGN paste box keeps its text, so Load
+      puts the game back. It is a cut, not an undo: the removed moves are gone from the tree.
+  - *Rejected:* a `Gio::Menu` with `Gtk::PopoverMenu` for the three items. It buys platform-standard
+    item styling at the cost of a menu model and an action group, against an app that builds its
+    controls by hand. *Rejected:* adding the items to GTK's menu with `set_extra_menu()`, which
+    leaves the Cut/Copy/Paste items in place — those are what should go.
   - *Rejected:* a grid of buttons (a FlowBox of chips). Its padding made every turn about 30 px apart,
     against roughly 18 px for text, and its rows could not wrap with the indent.
   - *Rejected:* putting the engine card under the board or above the inputs. The card's score and the
@@ -207,8 +233,9 @@ pasted PGN is read into the same move tree.
 
 - **Only the first game of a PGN is read**, and a PGN with an illegal move is rejected as a whole.
 - A position can only be reached by pasting a FEN or by playing moves from the start — there is no
-  import from the Play tab's game, no move input and no undo, so a misclick or a bad paste can only be
-  corrected by loading another FEN.
+  import from the Play tab's game and no move input, so a misclick or a bad paste can only be
+  corrected by loading another FEN. The move menu can cut the game at a move, but it cannot take a
+  single wrong move back out of the middle.
 - Unlimited live analysis uses one CPU core until the position changes or the engine is stopped. A
   per-engine depth, node, or move-time limit bounds each live search instead.
 - Depth gains slow down quickly, so the bar settles in the first few seconds and moves only a little

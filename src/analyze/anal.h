@@ -20,6 +20,13 @@
 
 struct ChessEngine;
 
+// The last score an engine reported for one ply of the game, from the viewpoint of White.
+struct PlyScore {
+    int white_centipawns = 0;
+    bool mate = false;
+    int mate_moves = 0;
+};
+
 struct EvalResult {
     std::string fen;
     int ply = 0;
@@ -90,7 +97,7 @@ struct EngineRun {
     // The card's Evaluation toggle. The history it plots is the last score per ply, kept so a walk
     // can show its curve while it runs and so untoggling does not lose what was already scored.
     bool plotted = false;
-    std::map<int, int> eval_by_ply;
+    std::map<int, PlyScore> eval_by_ply;
     // Only a fully completed walk can be reused. The key binds the curve to the game, engine,
     // and Evaluation search command that produced it.
     bool evaluation_cache_complete = false;
@@ -128,6 +135,12 @@ protected:
     void refresh_engine_cards();
     void update_move_list();
     void on_move_selected(MoveNode* node);
+    // The move list's right-click menu: copy the moves up to `node`, copy the position after it, or
+    // drop `node` and every continuation below it. Each one reports on the PGN status line, which is
+    // where the tab already says what an input did.
+    void on_copy_pgn(MoveNode* node);
+    void on_copy_fen(MoveNode* node);
+    void on_remove_from(MoveNode* node);
     // One step back (-1) or forward (+1) through the move tree; shared by the move list and the
     // evaluation plot, so Left/Right mean the same thing wherever the keyboard focus is.
     void step_move(int delta);
@@ -137,6 +150,9 @@ protected:
     // Pushes the plotted engines' histories into the chart, and names them once there is more
     // than one curve.
     void rebuild_plot();
+    // Sets the bar from the curve when the board sits on a main-line ply that was already scored, so the
+    // bar follows the plot even with no engine running. Clears the bar when nothing is known.
+    void show_plotted_score();
     void reset_plot_history();
     void update_eval_status();
 

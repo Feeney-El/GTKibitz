@@ -5,6 +5,7 @@
 #include "src/home_win/position_command.h"
 #include "move_list_view.h"
 #include "pgn.h"
+#include <gdkmm/display.h>
 #include <gtk/gtk.h>
 
 #include <algorithm>
@@ -25,6 +26,18 @@ std::string trimmed(const Glib::ustring& text) {
     if (first == std::string::npos) return {};
     const auto last = s.find_last_not_of(" \t\r\n");
     return s.substr(first, last - first + 1);
+}
+
+// The whole effect of the two copy items. Nothing on screen changes, so the status line is how the
+// user learns it happened.
+void copy_to_clipboard(const std::string& text) {
+    if (auto display = Gdk::Display::get_default()) display->get_clipboard()->set_text(text);
+}
+
+int subtree_size(const MoveNode* node) {
+    int size = 1;
+    for (const auto& child : node->children) size += subtree_size(child.get());
+    return size;
 }
 
 // Reads one UCI "info" line. The score is from the side to move, so it is converted to White's
@@ -232,6 +245,9 @@ AnalyzeTab::AnalyzeTab() {
     m_moves_title.set_xalign(0.0);
     m_moves_view.set_margin(6);
     m_moves_view.signal_node_selected().connect(sigc::mem_fun(*this, &AnalyzeTab::on_move_selected));
+    m_moves_view.signal_copy_pgn().connect(sigc::mem_fun(*this, &AnalyzeTab::on_copy_pgn));
+    m_moves_view.signal_copy_fen().connect(sigc::mem_fun(*this, &AnalyzeTab::on_copy_fen));
+    m_moves_view.signal_remove_from().connect(sigc::mem_fun(*this, &AnalyzeTab::on_remove_from));
     m_moves_scrolled.set_child(m_moves_view);
     m_moves_scrolled.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
     // Takes all the height below the PGN input. The floor only keeps it visible in a very short
@@ -553,7 +569,9 @@ void AnalyzeTab::rebuild_plot() {
 
         EvalPlotWidget::Curve curve;
         curve.color = rgba_from_hex(run->color, Gdk::RGBA("#1A73E8"));
-        curve.points.assign(run->eval_by_ply.begin(), run->eval_by_ply.end());
+        for (const auto& [ply, score] : run->eval_by_ply) {
+            curve.points.emplace_back(ply, score.white_centipawns);
+        }
 
         if (!legend.empty()) legend += " · ";
         legend += "<span foreground=\"" + hex_from_rgba(curve.color) + "\">●</span> " +
@@ -824,6 +842,40 @@ void AnalyzeTab::on_move_selected(MoveNode* node) {
     request_evaluation_all();
 }
 
+// The move list's right-click menu reports a move; the clipboard, the tree, the engines and the
+// status line are all this tab's.
+void AnalyzeTab::on_copy_pgn(MoveNode* node) {
+    copy_to_clipboard(movetext_until(node));
+    show_status(m_pgn_status, "PGN copied — " + std::to_string(node->ply) + " plies.", true);
+}
+
+void AnalyzeTab::on_copy_fen(MoveNode* node) {
+    copy_to_clipboard(node->fen);
+    show_status(m_pgn_status, "FEN copied.", true);
+}
+
+void AnalyzeTab::on_remove_from(MoveNode* node) {
+    // The menu never opens on the loaded position — that is the tree's root, the one node without a
+    // parent — so there is always a position to fall back to.
+    MoveNode* parent = node->parent;
+    if (!parent) return;
+
+    const int removed = subtree_size(node);
+    // Point at the parent before the erase: the selection may be inside the subtree being freed.
+    m_current = parent;
+    auto& children = parent->children;
+    children.erase(std::remove_if(children.begin(), children.end(),
+                                  [node](const std::unique_ptr<MoveNode>& child) {
+                                      return child.get() == node;
+                                  }),
+                   children.end());
+
+    // The curves start over with the game, as for a load; a running walk walked a game that is gone.
+    reset_plot_history();
+    show_status(m_pgn_status, "Removed " + std::to_string(removed) + " plies.", true);
+    on_move_selected(parent);
+}
+
 // The tree decides the neighbour: the parent (but never the loaded position, which the list does not
 // write as a move) or the first child, the main line. Called from the move list's keys and the plot's.
 void AnalyzeTab::step_move(int delta) {
@@ -848,7 +900,6 @@ void AnalyzeTab::request_evaluation_all() {
     for (auto& run : m_runs) {
         if (run->engine) running.push_back(run.get());
     }
-    if (running.empty()) return;
 
     for (EngineRun* run : running) {
         {
@@ -867,7 +918,38 @@ void AnalyzeTab::request_evaluation_all() {
     }
     // Old arrows point to moves from the previous position; hide them until the engines answer.
     m_board_analyze.clear_arrow();
+    show_plotted_score();
     update_eval_status();
+}
+
+void AnalyzeTab::show_plotted_score() {
+    // Only a main-line position has a curve point: the walk scores the main line alone.
+    const MoveNode* main_node = m_tree.root();
+    for (int i = 0; i < m_ply && main_node && !main_node->children.empty(); ++i) {
+        main_node = main_node->children.front().get();
+    }
+    const bool on_main_line = main_node && main_node->ply == m_ply && main_node->fen == m_board_analyze.get_fen();
+
+    const PlyScore* score = nullptr;
+    if (on_main_line) {
+        // A plotted engine's curve first, then any engine that has scored this ply.
+        for (bool plotted_only : {true, false}) {
+            for (const auto& run : m_runs) {
+                if (score || (plotted_only && !run->plotted)) continue;
+                auto found = run->eval_by_ply.find(m_ply);
+                if (found != run->eval_by_ply.end()) score = &found->second;
+            }
+            if (score) break;
+        }
+    }
+
+    if (score) {
+        m_board_analyze.set_evaluation(score->white_centipawns, score->mate, score->mate_moves);
+        return;
+    }
+    // A running engine reports its own score shortly; without one the old score would be stale.
+    bool any_running = std::any_of(m_runs.begin(), m_runs.end(), [](const auto& run) { return run->engine != nullptr; });
+    if (!any_running) m_board_analyze.clear_evaluation();
 }
 
 // Analysis runs until the position changes, like an analysis board on a web site: the engine
@@ -1004,7 +1086,7 @@ void AnalyzeTab::on_evaluation_finished() {
             }
 
             // The curve: the last score per ply, kept whether or not this engine is plotted.
-            run.eval_by_ply[result.ply] = result.white_centipawns;
+            run.eval_by_ply[result.ply] = PlyScore{result.white_centipawns, result.mate, result.mate_moves};
             if (run.plotted) plot_changed = true;
 
             // The bar, the arrow and the status line follow the position on the board only.
