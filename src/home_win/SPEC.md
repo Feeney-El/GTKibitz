@@ -3,6 +3,7 @@ id: chessboard-widget
 type: module-design
 status: draft
 title: Chessboard widget — position rendering, click-to-move, move animation
+references: [sound-player]
 ---
 
 ## Responsibility
@@ -31,9 +32,16 @@ Analyze tab embed it, and every move — a human click or an engine reply — re
 - **State updates immediately, only rendering interpolates.** `play_move()` writes the post-move FEN
   into the board state at once; the animation is purely a draw-position effect. Anything reading the
   position (highlight, next move, engine input) therefore always sees the final state, even mid-slide.
-- **One move, one clock, 350 ms.** A 16 ms GLib timeout drives progress from a `steady_clock` start
+- **A move clicks as it is played.** `play_move()` sounds it through `sound-player` right after the
+  position is applied, before the glide starts, so the click lands with the piece. A capture is
+  detected by counting the pieces in the placement field of the two FENs — fewer after the move —
+  because the destination square alone would miss en passant, whose captured pawn never stands there.
+  Both tabs embed this widget and every move reaches this one call, so the Play tab's engine reply and
+  a move played on the Analyze board click without any wiring of their own; Analyze's *stepping* is
+  the exception (a `set_fen` glide with no move known) and sounds from the tab instead.
+- **One move, one clock, 200 ms.** A 16 ms GLib timeout drives progress from a `steady_clock` start
   (elapsed time, not frame count), with smoothstep easing. Because progress is shared, a move that
-  relocates two pieces still takes 350 ms — the tempo never depends on how many pieces moved.
+  relocates two pieces still takes 200 ms — the tempo never depends on how many pieces moved.
 - **A position can also glide in from an arbitrary previous position.** `set_fen(fen, keep_evaluation,
   animate)` is used by Analyze when the move list or the plot selects another ply. No move is known
   there (the user may jump many plies), so the widget plans the transition with chessground's

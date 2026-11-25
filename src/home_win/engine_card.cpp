@@ -41,7 +41,8 @@ EngineCard::EngineCard(const std::string& engine_name, const std::string& color_
     m_button.signal_clicked().connect(sigc::mem_fun(*this, &EngineCard::on_button_clicked));
 
     m_plot_button.set_tooltip_text("Plot this engine's evaluation in the chart below");
-    m_plot_button.signal_toggled().connect(sigc::mem_fun(*this, &EngineCard::on_plot_toggled));
+    m_plot_connection = m_plot_button.signal_toggled().connect(
+        sigc::mem_fun(*this, &EngineCard::on_plot_toggled));
     m_settings_button.signal_clicked().connect(sigc::mem_fun(*this, &EngineCard::on_settings_clicked));
 
     m_buttons.append(m_button);
@@ -77,6 +78,13 @@ void EngineCard::set_running(bool running) {
 
 void EngineCard::set_status(const std::string& text) {
     m_status.set_text(text);
+}
+
+void EngineCard::set_plot_active(bool active) {
+    if (m_plot_button.get_active() == active) return;
+    m_plot_connection.block();
+    m_plot_button.set_active(active);
+    m_plot_connection.unblock();
 }
 
 void EngineCard::on_color_changed() {

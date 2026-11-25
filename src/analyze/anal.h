@@ -126,6 +126,8 @@ protected:
     void on_settings_cancelled();
     void on_settings_saved();
     void on_flip_clicked();
+    // Back to a fresh tab: the start position, no moves, no pasted text, no engines and no curves.
+    void on_reset_clicked();
     void sync_right_split();
     // Inputs of the last sync_right_split(): pane height and cards' natural height.
     int m_split_height = -1;
@@ -210,6 +212,8 @@ protected:
     Gtk::Box m_button_pane{Gtk::Orientation::HORIZONTAL, 6};
     Gtk::Button m_flip_button;
     Gtk::Image m_flip_icon;
+    Gtk::Button m_reset_button;
+    Gtk::Image m_reset_icon;
 
     // FEN input
     Gtk::Box m_fen_box{Gtk::Orientation::HORIZONTAL, 6};

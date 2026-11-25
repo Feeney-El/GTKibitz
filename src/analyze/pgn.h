@@ -4,6 +4,10 @@
 
 #include <string>
 
+// The standard starting position: the implicit initial position of a PGN that carries no [FEN]
+// header. A reset returns the Analyze tab here too.
+constexpr const char* kStartFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
 // Reads the first game of a PGN text into `tree`, starting from its [FEN] header or the standard
 // position. On failure `error` says which move was not legal, and `tree` must not be used.
 bool parse_pgn(const std::string& text, MoveTree& tree, std::string& error);

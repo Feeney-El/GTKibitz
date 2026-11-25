@@ -3,7 +3,7 @@ id: analyze-tab
 type: module-design
 status: draft
 title: Analyze tab — position workspace with FEN, PGN input and evaluation
-references: [chessboard-widget]
+references: [chessboard-widget, sound-player]
 ---
 
 ## Responsibility
@@ -162,6 +162,11 @@ pasted PGN is read into the same move tree.
     a clicked one already is. The keys only emit a step request; `AnalyzeTab::step_move()` owns the
     tree navigation, and the evaluation plot's Left/Right call the same place, so both surfaces move
     the position identically.
+  - **Stepping clicks.** Selecting a move exactly one ply from the current one plays its sound through
+    `sound-player` — the capture clip or the move clip, from the node's SAN. A jump of several plies is
+    silent: the plot's click and a list click further along move the board without a move to hear,
+    which is the same distinction the widget makes with its `set_fen` glide. A move played on this
+    tab's board is not sounded here at all; it already clicks from `ChessboardWidget::play_move()`.
   - **The text is not selectable with the mouse, and the text box's own menu is not there.** The
     widget brings its own capture-phase click gestures and removes every gesture and keybinding
     controller `GtkTextView` arrives with: claiming a press does not deny a gesture that is not in
@@ -208,8 +213,16 @@ pasted PGN is read into the same move tree.
     keeps running. It doubles the CPU and the memory (neural engines load their weights per process)
     for a job that lasts seconds.
 - **Board controls sit in their own button pane** at the top of the input column, above the FEN row. The
-  pane is a box, so later board buttons are appended to it. The first is Flip, which reuses the Play tab's
-  flip icon and tooltip.
+  pane is a box, so later board buttons are appended to it: Flip first, reusing the Play tab's flip
+  icon and tooltip, then Reset.
+- **Reset returns the tab to a fresh game.** It is not a move-tree edit: the board goes to the
+  standard starting position (the flip is a view setting and stays), the tree is reset there so the
+  move list reads "No moves yet.", the PGN paste box and the FEN field are emptied with both status
+  lines, and the evaluation is cleared. Every engine is stopped and its process quit — killing a
+  search is the point, an engine must not keep searching a game that no longer exists — the curves and
+  their walk caches go, the cards' **Evaluation** toggles switch off without reporting a press, and the
+  cards read "Engine off". Nothing is re-analysed afterwards: on a fresh tab the user starts an
+  engine when they want one, and Reset is the same state.
 - **FEN applies on button *or* Enter, with an inline status line** (green success / red failure) rather
   than a modal dialog or live application while typing. Inline keeps the user in the field, and there
   is an obvious moment to report an error; live application has no such moment and silently ignores

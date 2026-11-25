@@ -5,6 +5,7 @@
 #include "src/home_win/position_command.h"
 #include "move_list_view.h"
 #include "pgn.h"
+#include "src/sound/sound_player.h"
 #include <gdkmm/display.h>
 #include <gtk/gtk.h>
 
@@ -229,8 +230,14 @@ AnalyzeTab::AnalyzeTab() {
     m_flip_button.set_child(m_flip_icon);
     m_flip_button.set_tooltip_text("Flip the board");
     m_flip_button.signal_clicked().connect(sigc::mem_fun(*this, &AnalyzeTab::on_flip_clicked));
+    m_reset_icon.set("static/button/restart_alt_24dp_000000_FILL0_wght400_GRAD0_opsz24.png");
+    m_reset_icon.set_pixel_size(20);
+    m_reset_button.set_child(m_reset_icon);
+    m_reset_button.set_tooltip_text("Reset the board and clear the game");
+    m_reset_button.signal_clicked().connect(sigc::mem_fun(*this, &AnalyzeTab::on_reset_clicked));
     m_button_pane.set_halign(Gtk::Align::START);
     m_button_pane.append(m_flip_button);
+    m_button_pane.append(m_reset_button);
 
     m_input_region.set_size_request(300, 100);
     m_input_region.append(m_button_pane);
@@ -756,6 +763,31 @@ void AnalyzeTab::on_flip_clicked() {
     m_board_analyze.flip_board();
 }
 
+// Every engine is stopped and its process quit, so the reset does not leave a search running on a
+// game that is gone; the curves go with them. Nothing is re-analysed here: the user starts a card's
+// engine again when they want one, exactly as on a fresh tab. The flip is a view setting and stays.
+void AnalyzeTab::on_reset_clicked() {
+    for (auto& run : m_runs) {
+        stop_run(*run);
+        run->plotted = false;
+        run->card->set_plot_active(false);
+        run->card->set_status("Engine off");
+    }
+    reset_plot_history();
+
+    m_pgn_view.get_buffer()->set_text({});
+    m_fen_entry.set_text({});
+    m_fen_status.set_text({});
+    m_pgn_status.set_text({});
+
+    m_board_analyze.set_fen(kStartFen);
+    m_ply = 0;
+    m_tree.reset(m_board_analyze.get_fen());
+    m_current = m_tree.root();
+    update_move_list();
+    update_eval_status();
+}
+
 void AnalyzeTab::on_load_fen() {
     const std::string fen = trimmed(m_fen_entry.get_text());
 
@@ -832,6 +864,12 @@ void AnalyzeTab::update_move_list() {
 }
 
 void AnalyzeTab::on_move_selected(MoveNode* node) {
+    // One ply from the selected move is a move the user is walking through, and it clicks. A jump
+    // of several plies — the plot, or a list click further along — is not a move, so it is silent.
+    const int previous_ply = m_current ? m_current->ply : 0;
+    if (std::abs(node->ply - previous_ply) == 1) {
+        SoundPlayer::instance().play_move(node->san.find('x') != std::string::npos);
+    }
     m_current = node;
     m_ply = node->ply;
     // Moving through the line keeps the bar where it was; the next score glides it to the new value.

@@ -19,6 +19,9 @@ public:
 
     void set_running(bool running);
     void set_status(const std::string& text);
+    // Switches the Evaluation toggle without reporting it as a press: the tab uses it when a reset
+    // clears the charts, and a report there would look like the user asking for a walk.
+    void set_plot_active(bool active);
     // Reflect a colour that was saved elsewhere without emitting signal_color_changed().
     void set_color(const std::string& color_hex);
 
@@ -54,6 +57,7 @@ private:
     Gtk::Button m_settings_button{"Settings"};
 
     sigc::connection m_color_connection;
+    sigc::connection m_plot_connection;
     sigc::connection m_activity_connection;
     GdkPixbufAnimation* m_activity_animation = nullptr;
     GdkPixbufAnimationIter* m_activity_iter = nullptr;

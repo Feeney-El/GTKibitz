@@ -11,8 +11,6 @@
 
 namespace {
 
-constexpr const char* kStartFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-
 int uc(char c) { return static_cast<unsigned char>(c); }
 
 bool is_delimiter(char c) {

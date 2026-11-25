@@ -3,6 +3,7 @@
 #include "castling.h"         // rook squares of a castling move
 #include "chess_logic_rs.h" // Rust FFI bindings
 #include "color_utils.h"
+#include "src/sound/sound_player.h"
 
 #include <cairomm/surface.h>
 #include <gtkmm/gesturedrag.h>
@@ -34,6 +35,18 @@ constexpr double kEvalLabelHeight = 18.0;
 bool is_piece_code(const std::string& code) {
     return code.size() == 2 && !std::isspace(static_cast<unsigned char>(code[0])) &&
            !std::isspace(static_cast<unsigned char>(code[1]));
+}
+
+// Pieces on the board, counted from the placement field of a FEN. A capture is the only move that
+// leaves fewer of them — en passant included, whose captured pawn never stands on the destination.
+int piece_count(const std::string& fen) {
+    const size_t space = fen.find(' ');
+    const size_t end = space == std::string::npos ? fen.size() : space;
+    int pieces = 0;
+    for (size_t i = 0; i < end; ++i) {
+        if (fen[i] != '/' && !std::isdigit(static_cast<unsigned char>(fen[i]))) ++pieces;
+    }
+    return pieces;
 }
 
 // Score label in pawns from White's point of view, one decimal, with a sign (0.0 has none).
@@ -260,6 +273,8 @@ bool ChessboardWidget::play_move(const std::string& uci_move, bool animate) {
     int32_t result = play_move_and_get_fen(m_fen.c_str(), uci_move.c_str(), next_fen_buffer.data(), next_fen_buffer.size());
 
     if (result == 0) {
+        const bool captured = piece_count(m_fen) > piece_count(next_fen_buffer.data());
+
         // Determine the moving piece from the pre-move state
         std::string from_sq = uci_move.substr(0, 2);
         auto [from_row, from_col] = algebraic_to_logical(from_sq);
@@ -274,6 +289,9 @@ bool ChessboardWidget::play_move(const std::string& uci_move, bool animate) {
 
         update_board_from_fen();
         clear_selection();
+
+        // A click lands with the piece, so it goes before the glide starts rather than with it.
+        SoundPlayer::instance().play_move(captured);
 
         // Start the animation: the moving piece, plus the rook when castling
         if (animate && moving_piece.length() == 2) {
@@ -666,7 +684,7 @@ void ChessboardWidget::on_drag_end(double offset_x, double offset_y) {
 bool ChessboardWidget::on_animate() {
     auto now = std::chrono::steady_clock::now();
     double elapsed = std::chrono::duration<double>(now - m_anim_start).count();
-    constexpr double duration = 0.35; // 350 ms
+    constexpr double duration = 0.20; // 200 ms
 
     m_anim_progress = elapsed / duration;
 
