@@ -1,0 +1,17 @@
+GTK Board — third-party notices
+
+GTK Board bundles third-party libraries from MSYS2 UCRT64.
+
+GTK, gtkmm, GLib, GLibmm, GDK-Pixbuf, Pango, Pangomm, Cairo, cairomm, librsvg,
+fontconfig, the Adwaita icon theme and related GNOME libraries are free software,
+mostly under the GNU Lesser General Public License (LGPL), version 2.1 or later.
+Their license texts are in the licenses/ folder, one subfolder per package.
+Source code is available from the MSYS2 package repository
+(https://packages.msys2.org) and from each upstream project.
+
+Other bundled components (FreeType, HarfBuzz, libxml2, libpng, libjpeg-turbo,
+libtiff, libwebp, zlib, libiconv, gettext-runtime) are distributed under their
+respective licenses, also included in licenses/.
+
+The libraries are unmodified copies from MSYS2. They are dynamically linked and
+can be replaced with compatible versions.
