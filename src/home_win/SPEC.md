@@ -36,6 +36,9 @@ Analyze tab embed it, and every move — a human click or an engine reply — re
   position is applied, before the glide starts, so the click lands with the piece. A capture is
   detected by counting the pieces in the placement field of the two FENs — fewer after the move —
   because the destination square alone would miss en passant, whose captured pawn never stands there.
+  A check or mate is asked of the logic library: `check_state_from_fen()` on the post-move FEN returns
+  0 (nothing), 1 (check) or 2 (mate), which is exact because that FEN has the opponent to move — the
+  state it reports is what the move just did. A stalemate is 0: no cue.
   Both tabs embed this widget and every move reaches this one call, so the Play tab's engine reply and
   a move played on the Analyze board click without any wiring of their own; Analyze's *stepping* is
   the exception (a `set_fen` glide with no move known) and sounds from the tab instead.

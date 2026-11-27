@@ -163,7 +163,8 @@ pasted PGN is read into the same move tree.
     tree navigation, and the evaluation plot's Left/Right call the same place, so both surfaces move
     the position identically.
   - **Stepping clicks.** Selecting a move exactly one ply from the current one plays its sound through
-    `sound-player` — the capture clip or the move clip, from the node's SAN. A jump of several plies is
+    `sound-player` — `check_state_from_fen(node->fen)` picks the mate clip on 2, the check clip on 1,
+    else the capture clip from `x` in the node's SAN, else the move clip. A jump of several plies is
     silent: the plot's click and a list click further along move the board without a move to hear,
     which is the same distinction the widget makes with its `set_fen` glide. A move played on this
     tab's board is not sounded here at all; it already clicks from `ChessboardWidget::play_move()`.

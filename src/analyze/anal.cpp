@@ -868,7 +868,10 @@ void AnalyzeTab::on_move_selected(MoveNode* node) {
     // of several plies — the plot, or a list click further along — is not a move, so it is silent.
     const int previous_ply = m_current ? m_current->ply : 0;
     if (std::abs(node->ply - previous_ply) == 1) {
-        SoundPlayer::instance().play_move(node->san.find('x') != std::string::npos);
+        // node->fen is the position after the move, so its check state is what this move did.
+        const int check_state = check_state_from_fen(node->fen.c_str()); // 0 none, 1 check, 2 mate
+        SoundPlayer::instance().play_move(node->san.find('x') != std::string::npos,
+                                         check_state == 1, check_state == 2);
     }
     m_current = node;
     m_ply = node->ply;

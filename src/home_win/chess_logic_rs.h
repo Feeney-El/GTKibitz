@@ -33,6 +33,10 @@ int32_t play_move_and_get_fen(
         char* out_buffer,
         size_t buffer_size
     );
+// What the position's check state is: 0 = nothing, 1 = the side to move is in check, 2 = checkmate,
+// negative on a bad FEN. Pass the position *after* a move: 1 means that move gave check, 2 that it
+// mated.
+int32_t check_state_from_fen(const char* fen);
 
 struct ChessEngine;
 struct ChessEngine* chess_engine_launch(const char* path);

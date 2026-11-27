@@ -273,7 +273,10 @@ bool ChessboardWidget::play_move(const std::string& uci_move, bool animate) {
     int32_t result = play_move_and_get_fen(m_fen.c_str(), uci_move.c_str(), next_fen_buffer.data(), next_fen_buffer.size());
 
     if (result == 0) {
+        // The FEN just produced has the opponent to move, so its check state is what this move did:
+        // nothing, check, or mate. That is all the sound needs to know about the position.
         const bool captured = piece_count(m_fen) > piece_count(next_fen_buffer.data());
+        const int check_state = check_state_from_fen(next_fen_buffer.data()); // 0 none, 1 check, 2 mate
 
         // Determine the moving piece from the pre-move state
         std::string from_sq = uci_move.substr(0, 2);
@@ -291,7 +294,7 @@ bool ChessboardWidget::play_move(const std::string& uci_move, bool animate) {
         clear_selection();
 
         // A click lands with the piece, so it goes before the glide starts rather than with it.
-        SoundPlayer::instance().play_move(captured);
+        SoundPlayer::instance().play_move(captured, check_state == 1, check_state == 2);
 
         // Start the animation: the moving piece, plus the rook when castling
         if (animate && moving_piece.length() == 2) {

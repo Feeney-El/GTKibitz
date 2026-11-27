@@ -263,6 +263,43 @@ pub extern "C" fn play_move_and_get_fen(
 
 
 
+/// What the position's check state is, as the board's cues need it: 0 = nothing,
+/// 1 = the side to move is in check, 2 = checkmate. Negative when the FEN cannot
+/// be read. Callers pass the position *after* a move, so 1 means that move gave
+/// check and 2 that it mated.
+#[unsafe(no_mangle)]
+pub extern "C" fn check_state_from_fen(fen_ptr: *const c_char) -> i32 {
+    if fen_ptr.is_null() {
+        return -1;
+    }
+
+    let fen_str = unsafe {
+        match CStr::from_ptr(fen_ptr).to_str() {
+            Ok(s) => s,
+            Err(_) => return -2,
+        }
+    };
+
+    let fen_in_rust: Fen = match fen_str.parse() {
+        Ok(fen) => fen,
+        Err(_) => return -3,
+    };
+
+    let pos: Chess = match fen_in_rust.into_position(CastlingMode::Standard) {
+        Ok(p) => p,
+        Err(_) => return -4,
+    };
+
+    // Mate is check plus no legal answer; a stalemate is neither, and is not a cue.
+    if !pos.is_check() {
+        0
+    } else if pos.legal_moves().is_empty() {
+        2
+    } else {
+        1
+    }
+}
+
 /// Render one move in Standard Algebraic Notation for the position it was played in.
 ///
 /// The caller supplies the FEN *before* the move: SAN depends on the position
