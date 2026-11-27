@@ -28,8 +28,36 @@ constexpr double kEvalBarWidth = 14.0;
 constexpr double kEvalBarGap = 8.0;
 // Pointer travel, in pixels, before a press counts as a drag rather than a click.
 constexpr double kDragThreshold = 4.0;
-// Room above and below the bar for its label, reserved only while the bar is shown.
-constexpr double kEvalLabelHeight = 18.0;
+// Room above and below the board. The evaluation bar's score label sits in it when the bar is shown,
+// and the captured-piece rows always do; it is reserved even with nothing to show, so the board does
+// not change size when the first piece is captured.
+constexpr double kBoardEdgeStrip = 18.0;
+// Captured pieces stay character-sized, as on lichess, and hug the board's top and bottom edges.
+constexpr double kCapturedIconSize = 14.0;
+constexpr double kCapturedBadgeGap = 5.0;
+constexpr double kCapturedEdgeGap = 3.0;
+// The row stops about one character short of the board's right edge: a bold badge's ink reaches past
+// its advance, and right at the edge the last digit of `+12` was cut in half.
+constexpr double kCapturedRightMargin = 8.0;
+
+// The position both a new board and the captured rows start from.
+constexpr const char* kStartFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+// One piece SVG rasterized at 64 px. Empty when it will not load, which is reported here.
+Cairo::RefPtr<Cairo::ImageSurface> load_piece_surface(const std::string& path) {
+    try {
+        auto pixbuf = Gdk::Pixbuf::create_from_file(path, 64, 64, true);
+        auto texture = Gdk::Texture::create_for_pixbuf(pixbuf);
+        auto surface = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32,
+                                                   texture->get_width(), texture->get_height());
+        texture->download(surface->get_data(), surface->get_stride());
+        surface->mark_dirty();
+        return surface;
+    } catch (const std::exception& e) {
+        std::cerr << "Failed to load piece: " << path << " " << e.what() << std::endl;
+        return {};
+    }
+}
 
 // Two-character piece code from the logic library; an empty square arrives as "  ".
 bool is_piece_code(const std::string& code) {
@@ -63,6 +91,109 @@ std::string pawns_label(int white_centipawns) {
 double white_share_for(double centipawns) {
     return 1.0 / (1.0 + std::exp(-0.00368208 * centipawns));
 }
+
+// Roles in the captured rows' order: most valuable first, which is how the icons read. The value of
+// each is what the material lead adds up.
+enum PieceRole { RoleQueen = 0, RoleRook, RoleBishop, RoleKnight, RolePawn, RoleKing };
+
+// How many of each piece a FEN's placement field holds, by colour and role.
+struct PieceTally {
+    int count[2][6] = {}; // [0] White, [1] Black
+};
+
+PieceTally tally_pieces(const std::string& fen) {
+    PieceTally tally;
+    const size_t end = std::min(fen.find(' '), fen.size());
+    for (size_t i = 0; i < end; ++i) {
+        const char square = fen[i];
+        if (square == '/' || std::isdigit(static_cast<unsigned char>(square))) continue;
+        const int colour = std::isupper(static_cast<unsigned char>(square)) ? 0 : 1;
+        switch (std::toupper(static_cast<unsigned char>(square))) {
+        case 'Q': ++tally.count[colour][RoleQueen]; break;
+        case 'R': ++tally.count[colour][RoleRook]; break;
+        case 'B': ++tally.count[colour][RoleBishop]; break;
+        case 'N': ++tally.count[colour][RoleKnight]; break;
+        case 'P': ++tally.count[colour][RolePawn]; break;
+        case 'K': ++tally.count[colour][RoleKing]; break;
+        default: break;
+        }
+    }
+    return tally;
+}
+
+const char* role_letter(int role) {
+    switch (role) {
+    case RoleQueen: return "Q";
+    case RoleRook: return "R";
+    case RoleBishop: return "B";
+    case RoleKnight: return "N";
+    default: return "P";
+    }
+}
+
+int role_value(int role) {
+    switch (role) {
+    case RoleQueen: return 9;
+    case RoleRook: return 5;
+    case RoleBishop: return 3;
+    case RoleKnight: return 3;
+    case RolePawn: return 1;
+    default: return 0;
+    }
+}
+
+// The pieces each side has captured since `baseline_fen`, one entry per piece, and the material lead
+// in pawns from White's point of view. A piece missing from the board was captured, with one
+// exception: a pawn that an extra queen, rook, bishop or knight on the same side explains is a
+// promotion, not a capture. A jump between positions carries no move history, so the position is
+// all there is to go on.
+void captured_pieces(const std::string& baseline_fen, const std::string& fen,
+                     std::vector<std::string>& captured_by_white,
+                     std::vector<std::string>& captured_by_black, int& lead) {
+    const PieceTally baseline = tally_pieces(baseline_fen);
+    const PieceTally current = tally_pieces(fen);
+
+    // [0] White's captures, [1] Black's, by role.
+    int captured[2][5] = {};
+    for (int colour = 0; colour < 2; ++colour) {
+        int missing[5] = {};
+        for (int role = RoleQueen; role <= RolePawn; ++role) {
+            missing[role] = std::max(0, baseline.count[colour][role] - current.count[colour][role]);
+        }
+        for (int role = RoleQueen; role <= RoleKnight; ++role) {
+            const int extra = std::max(0, current.count[colour][role] - baseline.count[colour][role]);
+            missing[RolePawn] -= std::min(extra, missing[RolePawn]);
+        }
+        // White's losses are Black's captures, and vice versa.
+        const int capturer = colour == 0 ? 1 : 0;
+        for (int role = 0; role < 5; ++role) captured[capturer][role] = missing[role];
+    }
+
+    // An eye for an eye: a bishop each cancels out, so a row only shows the material its side is
+    // actually ahead. The pair carries equal value, so the lead it is compared against is unchanged.
+    for (int role = 0; role < 5; ++role) {
+        const int common = std::min(captured[0][role], captured[1][role]);
+        captured[0][role] -= common;
+        captured[1][role] -= common;
+    }
+
+    captured_by_white.clear();
+    captured_by_black.clear();
+    lead = 0;
+    for (int capturer = 0; capturer < 2; ++capturer) {
+        // A row shows the opponent's pieces: black ones in White's row, white ones in Black's.
+        std::vector<std::string>& row = capturer == 0 ? captured_by_white : captured_by_black;
+        const char prefix = capturer == 0 ? 'b' : 'w';
+        int value = 0;
+        for (int role = RoleQueen; role <= RolePawn; ++role) {
+            for (int i = 0; i < captured[capturer][role]; ++i) {
+                row.push_back(std::string(1, prefix) + role_letter(role));
+                value += role_value(role);
+            }
+        }
+        lead += capturer == 0 ? value : -value;
+    }
+}
 }
 
 ChessboardWidget::ChessboardWidget() {
@@ -77,11 +208,13 @@ ChessboardWidget::ChessboardWidget() {
         std::cerr << "Failed to load board background: " << ex.what() << std::endl;
     }
 
-    // 2. Load 512x512 Crisp SVG Pieces
+    // 2. Load 512x512 Crisp SVG Pieces, and the companion set for the captured rows
     load_pieces();
+    load_captured_pieces();
 
-    // 3. Set Default Starting Position
-    set_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    // 3. Set Default Starting Position — and the baseline the captured-piece rows count from
+    m_material_baseline = kStartFen;
+    set_fen(m_material_baseline);
 
     // 4. Setup Draw Callback
     set_draw_func(sigc::mem_fun(*this, &ChessboardWidget::on_draw));
@@ -107,28 +240,49 @@ void ChessboardWidget::load_pieces() {
     };
 
     for (const auto& piece_name: names) {
-
-        std::string path = "static/piece/fresca/" + piece_name + ".svg";
-
-        try {
-            auto pixbuf = Gdk::Pixbuf::create_from_file(path, 64, 64, true);
-            auto texture = Gdk::Texture::create_for_pixbuf(pixbuf);
-            int w = texture -> get_width();
-            int h = texture -> get_height();
-            auto surface = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, w, h);
-            texture -> download(surface->get_data(), surface->get_stride());
-            
-            surface-> mark_dirty();
-            
+        if (auto surface = load_piece_surface("static/piece/fresca/" + piece_name + ".svg")) {
             m_pieces[piece_name] = surface;
-            
-
-        } catch (const std::exception& e) {
-            
-            std::cerr << "Failed to load pieces: " << path << e.what() << std::endl;
         }
-
     }
+}
+
+void ChessboardWidget::load_captured_pieces() {
+    const std::vector<std::string> names = {
+        "wP", "wR", "wN", "wB", "wQ", "wK",
+        "bP", "bR", "bN", "bB", "bQ", "bK",
+    };
+
+    for (const auto& piece_name : names) {
+        auto surface = load_piece_surface("static/piece/companion/" + piece_name + ".svg");
+        if (!surface) continue;
+        m_captured_pieces[piece_name] = surface;
+
+        // The companion white pieces are white-filled, so at icon size they would vanish on the
+        // light board and window backgrounds. A black silhouette drawn under each one gives them
+        // the edge lichess's captured pieces have.
+        auto shadow = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32,
+                                                  surface->get_width(), surface->get_height());
+        auto shadow_cr = Cairo::Context::create(shadow);
+        shadow_cr->set_source(surface, 0.0, 0.0);
+        shadow_cr->paint();
+        shadow_cr->set_operator(Cairo::Context::Operator::IN);
+        shadow_cr->set_source_rgb(0.0, 0.0, 0.0);
+        shadow_cr->paint();
+        shadow_cr->set_operator(Cairo::Context::Operator::OVER);
+        shadow->mark_dirty();
+        m_captured_shadows[piece_name] = shadow;
+    }
+}
+
+void ChessboardWidget::update_captured_pieces() {
+    captured_pieces(m_material_baseline, m_fen,
+                    m_captured_by_white, m_captured_by_black, m_material_lead);
+}
+
+void ChessboardWidget::set_material_baseline(const std::string& fen) {
+    m_material_baseline = fen;
+    update_captured_pieces();
+    queue_draw();
 }
 
 bool ChessboardWidget::set_fen(const std::string& fen, bool keep_evaluation, bool animate) {
@@ -178,8 +332,9 @@ void ChessboardWidget::board_layout(int width, int height, double& offset_x, dou
     const double board_w = m_board_surface->get_width();
     const double board_h = m_board_surface->get_height();
 
-    const double label_h = m_eval_bar_visible ? kEvalLabelHeight : 0.0;
-    scaled = std::max(0.0, std::min((width - reserved) / board_w, (height - 2.0 * label_h) / board_h));
+    // The strips above and below the board hold the captured pieces, and the evaluation label when
+    // the bar is shown, so they are always part of the layout.
+    scaled = std::max(0.0, std::min((width - reserved) / board_w, (height - 2.0 * kBoardEdgeStrip) / board_h));
     offset_x = (width - (board_w * scaled + reserved)) / 2.0;
     offset_y = (height - board_h * scaled) / 2.0;
 }
@@ -356,6 +511,9 @@ void ChessboardWidget::update_board_from_fen() {
         }
     }
     decode_fen_board(m_fen, m_board_state);
+    // Every position change — a move, a loaded FEN, a jumped-to ply — goes through here, so the
+    // captured rows can never describe a position other than the one on the board.
+    update_captured_pieces();
 }
 
 // Mirrors chessground's computePlan (src/anim.ts): pieces that stand on the same square in
@@ -712,6 +870,26 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
     double scaled   = 0.0;
     board_layout(width, height, offset_x, offset_y, scaled);
 
+    // Captured pieces, in the strip above and below the board. The row above belongs to the player
+    // whose pieces are at the top, so a flip swaps both the rows and the player who owns each.
+    const double board_w = m_board_surface->get_width() * scaled;
+    const double board_h = m_board_surface->get_height() * scaled;
+    const bool white_on_top = m_is_flipped;
+    const bool white_ahead = m_material_lead > 0;
+    const bool black_ahead = m_material_lead < 0;
+    draw_captured_row(cr,
+                      white_on_top ? m_captured_by_white : m_captured_by_black,
+                      white_on_top ? (white_ahead ? m_material_lead : 0)
+                                   : (black_ahead ? -m_material_lead : 0),
+                      offset_x, offset_x + board_w - kCapturedRightMargin,
+                      offset_y - kCapturedEdgeGap - kCapturedIconSize);
+    draw_captured_row(cr,
+                      white_on_top ? m_captured_by_black : m_captured_by_white,
+                      white_on_top ? (black_ahead ? -m_material_lead : 0)
+                                   : (white_ahead ? m_material_lead : 0),
+                      offset_x, offset_x + board_w - kCapturedRightMargin,
+                      offset_y + board_h + kCapturedEdgeGap);
+
     // Evaluation bar, in device space, beside the board. White's share fills from the bottom.
     if (m_eval_bar_visible) {
         const double bar_x = offset_x + m_board_surface->get_width() * scaled + kEvalBarGap;
@@ -999,5 +1177,67 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
         }
     }
 
+    cr->restore();
+}
+
+void ChessboardWidget::draw_captured_row(const Cairo::RefPtr<Cairo::Context>& cr,
+                                         const std::vector<std::string>& pieces, int lead,
+                                         double board_left, double board_right, double y_top) {
+    if (pieces.empty() && lead <= 0) return;
+
+    // The lead is the only text in the row, and it always sits at its right end, past the pieces.
+    std::string badge;
+    Cairo::TextExtents badge_extents{};
+    if (lead > 0) {
+        badge = "+" + std::to_string(lead);
+        cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL,
+                             Cairo::ToyFontFace::Weight::BOLD);
+        cr->set_font_size(11.0);
+        cr->get_text_extents(badge, badge_extents);
+    }
+
+    const double row_width = pieces.size() * kCapturedIconSize +
+                             (badge.empty() ? 0.0 : kCapturedBadgeGap + badge_extents.width);
+
+    cr->save();
+    // Right-aligned to the board, so the row reads outwards from it the way lichess's player bar
+    // does. A row longer than the board is clipped at the board's left edge, never over the margin.
+    cr->rectangle(board_left, y_top - 2.0, board_right - board_left, kCapturedIconSize + 4.0);
+    cr->clip();
+
+    // Every surface is 64 px; each one is painted at icon size, and the shadow a fraction of a
+    // pixel down and to the right of it.
+    const auto paint_at = [&cr, y_top](double x, const Cairo::RefPtr<Cairo::ImageSurface>& surface,
+                                       double dx, double dy, double alpha) {
+        cr->save();
+        cr->translate(x + dx, y_top + dy);
+        const double scale = kCapturedIconSize / surface->get_width();
+        cr->scale(scale, scale);
+        cr->set_source(surface, 0.0, 0.0);
+        if (alpha >= 1.0) cr->paint();
+        else cr->paint_with_alpha(alpha);
+        cr->restore();
+    };
+
+    double x = board_right - row_width;
+    for (const auto& code : pieces) {
+        const auto piece = m_captured_pieces.find(code);
+        if (piece == m_captured_pieces.end()) {
+            x += kCapturedIconSize;
+            continue;
+        }
+        const auto shadow = m_captured_shadows.find(code);
+        if (shadow != m_captured_shadows.end()) paint_at(x, shadow->second, 0.5, 0.6, 0.35);
+        paint_at(x, piece->second, 0.0, 0.0, 1.0);
+        x += kCapturedIconSize;
+    }
+
+    if (!badge.empty()) {
+        const double baseline =
+            y_top + (kCapturedIconSize - badge_extents.height) / 2.0 - badge_extents.y_bearing;
+        cr->set_source_rgb(0.27, 0.27, 0.27);
+        cr->move_to(x + kCapturedBadgeGap, baseline);
+        cr->show_text(badge);
+    }
     cr->restore();
 }

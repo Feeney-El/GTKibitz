@@ -781,6 +781,7 @@ void AnalyzeTab::on_reset_clicked() {
     m_pgn_status.set_text({});
 
     m_board_analyze.set_fen(kStartFen);
+    m_board_analyze.set_material_baseline(kStartFen);
     m_ply = 0;
     m_tree.reset(m_board_analyze.get_fen());
     m_current = m_tree.root();
@@ -799,6 +800,9 @@ void AnalyzeTab::on_load_fen() {
     // The widget validates and keeps its position untouched on failure, so there is
     // no second probe of the logic library here.
     if (m_board_analyze.set_fen(fen)) {
+        // The captured rows count from here, not from a standard game: a pasted mid-game position
+        // starts with empty rows and fills them as the line below it is played or stepped through.
+        m_board_analyze.set_material_baseline(fen);
         show_fen_status("Position loaded.", true);
         m_ply = 0;
         reset_plot_history();
@@ -833,6 +837,9 @@ void AnalyzeTab::on_load_pgn() {
     m_current = MoveTree::main_line_end(m_tree.root());
     m_ply = m_current->ply;
     m_board_analyze.set_fen(m_current->fen);
+    // A game with a [FEN] header starts somewhere other than the standard position, so the baseline
+    // is the tree's root, not the start position the last game used.
+    m_board_analyze.set_material_baseline(m_tree.root_fen());
     reset_plot_history();
     show_status(m_pgn_status, "Loaded " + std::to_string(m_ply) + " plies.", true);
     update_move_list();

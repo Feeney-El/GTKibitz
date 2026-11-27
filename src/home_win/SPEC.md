@@ -10,9 +10,10 @@ references: [sound-player]
 
 `ChessboardWidget` (`src/home_win/chessboardWidget.{h,cpp}`) is the single place a chess position
 becomes pixels: it renders a board and its pieces from a FEN, takes click-to-move input, shows the
-selection / legal-destination / last-move overlays, and animates each move. Both the Play and the
-Analyze tab embed it, and every move — a human click or an engine reply — reaches the board through
-`play_move(uci_move)`, so behaviour added there applies to both paths at once.
+selection / legal-destination / last-move overlays, animates each move, and shows how much material
+each side has captured. Both the Play and the Analyze tab embed it, and every move — a human click or
+an engine reply — reaches the board through `play_move(uci_move)`, so behaviour added there applies to
+both paths at once.
 
 ## Boundary
 
@@ -103,8 +104,9 @@ Analyze tab embed it, and every move — a human click or an engine reply — re
 
 The widget can draw a vertical evaluation bar to the right of the board, off by default. The Analyze
 tab turns it on with `set_evaluation_bar_visible(true)`. When it is shown, `board_layout()` reserves a
-14 px bar, an 8 px gap, and an 18 px strip above and below the board for the score label, and drawing
-and click mapping both use that layout.
+14 px bar and an 8 px gap, and drawing and click mapping both use that layout. The 18 px strip above
+and below the board is reserved with or without the bar: the bar's score label sits in it, and so do
+the captured pieces (below).
 
 - `set_evaluation(white_centipawns)` takes White's point of view. The caller converts the side to move.
 - The bar fills from the bottom for White and from the top for Black. The share is a logistic curve of
@@ -118,6 +120,39 @@ and click mapping both use that layout.
   then glides to the new one from where it is, not from zero.
 - The score label is drawn above the bar when White is ahead and below it otherwise. It reads the
   pawn score with a sign, or `M<n>` when `set_evaluation(cp, mate, n)` was given a forced mate.
+
+## Captured pieces
+
+Two read-only rows of the pieces each side has taken: one right above the board, one right below it,
+right-aligned one character short of the board's own right edge. The row above belongs to the
+player whose pieces are at the top, so `flip_board()` swaps both the rows and the player each one
+describes. Each row is the opponent's pieces, one small icon per captured piece (the `companion` set,
+14 px, highest value first), followed by the net material lead as `+7` on the side that is ahead; a
+level material shows no number. On the Play tab this is the familiar lichess player-bar readout, and
+the Analyze board gets it without the tab doing anything.
+
+- **The sets are derived from a material baseline, not recorded per move.** `set_material_baseline(fen)`
+  sets the position the rows count from; it starts as the standard starting position and only the
+  Analyze tab changes it, whenever it loads a position or a game. Every position change (`play_move()`,
+  `set_fen()` incl. a jumped-to ply) re-derives both rows from that baseline, so no move history has to
+  survive a jump between plies.
+- **A missing piece is a capture unless it was promoted.** For each colour, pieces on the board are
+counted against the baseline; an extra queen, rook, bishop or knight of that colour consumes one
+missing pawn, because that is a promotion. What is left missing is what the opponent captured.
+- **Values are P 1, N 3, B 3, R 5, Q 9.** Kings are never counted. The badge is the *net* lead, so it
+subtracts the other side's captures.
+- **A piece each cancels.** A role both sides have captured is taken off both rows before they are
+  drawn: a bishop for a bishop, a pawn for a pawn. Two rooks against one rook leave one rook, so a row
+  shows only the material its side is actually ahead by instead of both sides' whole tally. A cancelled
+  pair carries equal value, so it never changes the `+N` it is read against.
+- **The row stops one character short of the board's right edge.** A bold badge's ink reaches past its
+  advance width, so drawn flush to the edge the last digit of `+12` was cut in half.
+- **A shadow under each icon keeps the white pieces legible.** The companion set's white pieces are
+  white-filled; at icon size their own outline is too thin to read against the board or the window, so
+  a black silhouette is drawn under each one.
+- A row longer than the board is clipped at the board's left edge, so it never draws over the margin.
+- The strip is reserved even with nothing to show, so the board does not change size when the first
+piece is captured.
 
 ## Best-move arrow
 
@@ -138,6 +173,11 @@ still play through `play_move()`, so the caller must discard them itself.
 - The FEN probe is deliberately permissive about what shakmaty accepts: a position whose castling
   rights name a rook that is not on its square is rejected as unreadable, while missing clock fields
   are tolerated. Callers cannot tell those cases apart — `set_fen()` reports only success or failure.
+- **A captured promoted piece shows as its pawn.** The captured rows are a diff against the baseline,
+  and a jump between plies carries no move history, so a queen that was promoted earlier and then
+  captured leaves a missing pawn behind rather than a missing queen. Recording captures per move would
+  be exact for played moves but could not follow a jump, and one rule for both paths is simpler than
+  two that disagree.
 - `castling_rook_squares()` assumes standard (non-960) castling rights and rook placement; switching
   the logic library to `CastlingMode::Chess960` would need the rook's origin square to come from the
   position instead of the file constants.

@@ -70,6 +70,13 @@ public:
     void set_arrow(const std::string& uci_move, const std::string& color = "#1A73E8");
     void clear_arrow();
 
+    // The position the captured-piece rows count from: every piece a side has lost since then is
+    // shown beside the board. The default is the standard starting position, which is what the Play
+    // tab wants. The Analyze tab calls this after set_fen() whenever it loads a position or a game,
+    // so the rows describe the game that was loaded rather than a standard game. Stepping through
+    // positions with set_fen() does not change it.
+    void set_material_baseline(const std::string& fen);
+
     // Signal emitted when the user makes a valid move with the mouse
     sigc::signal<void(const std::string& /* uci_move */)> signal_move_played() {
         return m_signal_move_played;
@@ -86,6 +93,16 @@ protected:
 
 private:
     void load_pieces();
+    // The same pieces for the captured rows: the companion set, plus a black silhouette of each
+    // so a white piece stays visible on the light background at icon size.
+    void load_captured_pieces();
+    // Re-derives both captured rows and the material lead from m_material_baseline and m_fen.
+    void update_captured_pieces();
+    // One row of small piece icons and, when this side is ahead, the material lead, right-aligned
+    // to `board_right` so it reads outwards from the board like lichess's player bar.
+    void draw_captured_row(const Cairo::RefPtr<Cairo::Context>& cr,
+                           const std::vector<std::string>& pieces, int lead,
+                           double board_left, double board_right, double y_top);
     // Fills a board-state array from `fen`; empty squares read "  ". False when the FEN cannot be
     // read, which the public API has already ruled out.
     static bool decode_fen_board(const std::string& fen, std::string (&board)[8][8]);
@@ -145,9 +162,19 @@ private:
     bool m_eval_animating = false;
     sigc::connection m_eval_anim_connection;
 
+    // Captured-piece rows. `by_white` holds the codes of the black pieces White took, and vice
+    // versa; both are one icon per captured piece, highest value first. The lead is in pawns, from
+    // White's point of view, so a positive lead is White's.
+    std::string m_material_baseline;
+    std::vector<std::string> m_captured_by_white;
+    std::vector<std::string> m_captured_by_black;
+    int m_material_lead = 0;
+
     // Cairo Assets
     Cairo::RefPtr<Cairo::ImageSurface> m_board_surface;
     std::map<std::string, Cairo::RefPtr<Cairo::ImageSurface>> m_pieces;
+    std::map<std::string, Cairo::RefPtr<Cairo::ImageSurface>> m_captured_pieces;
+    std::map<std::string, Cairo::RefPtr<Cairo::ImageSurface>> m_captured_shadows;
 
     // Signal
     sigc::signal<void(const std::string&)> m_signal_move_played;

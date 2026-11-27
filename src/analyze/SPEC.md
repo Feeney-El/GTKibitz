@@ -142,6 +142,12 @@ pasted PGN is read into the same move tree.
   side; past that the cards scroll. The plot takes the rest (about 30% or more), so no empty space sits
   under the cards. The outer splitter starts at 460 so the board
   keeps the larger share.
+- **The captured-piece rows count from the loaded position, not from a standard start.** The board
+  draws them (`chessboard-widget`), but this tab decides what they count from: `set_material_baseline()`
+  is called with the loaded FEN, with the PGN's root position (its `[FEN]` header when it has one), and
+  with the start position on Reset. Stepping through the move list or the plot leaves the baseline
+  alone, so a jumped-to ply shows what the game lost up to it, and a pasted mid-game FEN starts with
+  empty rows instead of a board's worth of missing pieces.
 - **Move tree.** Every move is a node: its UCI and SAN, the FEN after it, and its children. The first
   child is the main line; the others are variations. A move played on the board from an earlier
   position becomes a variation of that position, and a move already in the tree is reused. The tree is

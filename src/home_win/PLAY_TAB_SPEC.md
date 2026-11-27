@@ -49,6 +49,10 @@ Both colours use it, so their panels are identical by construction.
   the nesting paned that used to separate them is gone; the cards are homogeneous and equal-width.
 - **The board keeps the space**: the setup row sizes to its content and sits at the bottom of the
   left column, so the board absorbs extra height as the window grows.
+- **Captured pieces are the board's, not this tab's.** The rows just above and below the board come
+  from `chessboard-widget`, counting from the standard starting position the tab begins at; the tab
+  wires nothing. The same call to `flip_board()` that swaps the clocks swaps them, because the row
+  above always belongs to the player whose pieces are at the top.
 - **Clocks are opt-in per side, from the cards.** A human side runs on its own card's time control.
   An engine side has no time control of its own, so it runs on the Human card's. Engine against
   engine has no clock. The clocks start once both sides have moved, and then the side to move runs
