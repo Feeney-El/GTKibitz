@@ -234,9 +234,9 @@ MoveNode* MoveListView::node_at(double x, double y) {
 }
 
 // The owner of the move tree applies the step, so the plot's Left/Right can take exactly the same
-// path. The loaded position — the tree's root, which the list never writes — is not reachable: Left
-// on the first move selects nothing. The keys are consumed either way, so the read-only text view's
-// cursor never moves.
+// path. Left from the first move reaches the loaded/start position (the tree's root, which has no
+// entry in the move list), and stops there. The keys are consumed either way, so the read-only
+// text view's cursor never moves.
 bool MoveListView::on_key_pressed(guint keyval) {
     if (keyval != GDK_KEY_Left && keyval != GDK_KEY_Right) return false;
     if (m_current) m_step_requested.emit(keyval == GDK_KEY_Left ? -1 : 1);
@@ -244,9 +244,17 @@ bool MoveListView::on_key_pressed(guint keyval) {
 }
 
 void MoveListView::scroll_to_current() {
+    auto buffer = m_text.get_buffer();
+    if (!buffer) return;
     const auto found = m_node_offsets.find(m_current);
-    if (found == m_node_offsets.end()) return;
-    auto iter = m_text.get_buffer()->get_iter_at_offset(found->second);
+    if (found == m_node_offsets.end()) {
+        if (m_current && !m_current->parent) {
+            auto iter = buffer->begin();
+            m_text.scroll_to(iter, 0.15);
+        }
+        return;
+    }
+    auto iter = buffer->get_iter_at_offset(found->second);
     m_text.scroll_to(iter, 0.15);
 }
 

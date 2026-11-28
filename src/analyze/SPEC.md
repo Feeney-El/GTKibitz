@@ -161,14 +161,21 @@ pasted PGN is read into the same move tree.
   loading a FEN or a PGN still snaps directly to its position. The selected move is bold on the board's last-move green. The text box
   takes all the height below the PGN paste box, so it is only scrolled once it holds more lines than that
   space.
-  - **Keyboard.** A click on a move focuses the box; **Left** then selects the move before the current
-    one and **Right** the next move of the main line, with exactly the effect of a click. Left stops at
-    the first move — the loaded position is the tree's root, which the list never writes as a move, so
-    the keyboard cannot reach it — and Right stops at the end of the line. Both keys are consumed even
-    there, so the read-only box's cursor never moves. A keyboard-selected move is scrolled into view;
-    a clicked one already is. The keys only emit a step request; `AnalyzeTab::step_move()` owns the
-    tree navigation, and the evaluation plot's Left/Right call the same place, so both surfaces move
-    the position identically.
+  - **Keyboard.** **Left** selects the move before the current one and **Right** the next move of the
+    main line, with exactly the effect of a click. The keys belong to the tab, not to the widget under
+    the pointer: an `EventControllerKey` in the capture phase is installed on the *window* the first
+    time this tab is mapped (a tab-level controller would miss the case where nothing at all has the
+    focus, which is what a click on the board leaves behind), and `get_mapped()` keeps it to this page.
+    So the arrows step with the focus on a button, an engine card, the move list, the plot or the
+    board — the whole tab, in practice. The FEN entry and the PGN box are the exception and keep the
+    arrow keys for their caret; that check walks the focus widget's parents, because a `Gtk::Entry`
+    hands the focus to an inner `GtkText` and `has_focus()` on the entry is then false. Modified
+    arrows (Ctrl/Shift/Alt) are never consumed, so word-wise caret movement still works everywhere.
+    Left stops at the loaded/start position (the tree's root, ply 0, where no move is highlighted in
+    the list), and Right stops at the end of the line. A
+    keyboard-selected move is scrolled into view; a clicked one already is. The keys only emit a step
+    request; `AnalyzeTab::step_move()` owns the tree navigation, and the move list's and plot's own
+    controllers call the same place, so every surface moves the position identically.
   - **Stepping clicks.** Selecting a move exactly one ply from the current one plays its sound through
     `sound-player` — `check_state_from_fen(node->fen)` picks the mate clip on 2, the check clip on 1,
     else the capture clip from `x` in the node's SAN, else the move clip. A jump of several plies is

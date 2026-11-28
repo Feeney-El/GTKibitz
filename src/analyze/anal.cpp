@@ -6,6 +6,7 @@
 #include "move_list_view.h"
 #include "pgn.h"
 #include "src/sound/sound_player.h"
+#include <gdk/gdkkeysyms.h>
 #include <gdkmm/display.h>
 #include <gtk/gtk.h>
 
@@ -389,6 +390,10 @@ AnalyzeTab::AnalyzeTab() {
     // Both surfaces ask the tab to move; the tab owns the tree and the list's scroll position.
     m_moves_view.signal_step_requested().connect(sigc::mem_fun(*this, &AnalyzeTab::step_move));
     m_eval_plot.signal_step_requested().connect(sigc::mem_fun(*this, &AnalyzeTab::step_move));
+
+    // The tab's own Left/Right lives on the window, installed on the first map: see
+    // install_window_keys().
+    signal_map().connect(sigc::mem_fun(*this, &AnalyzeTab::install_window_keys));
 
     m_eval_status.set_text("Start an engine to evaluate this position.");
 
@@ -932,13 +937,12 @@ void AnalyzeTab::on_remove_from(MoveNode* node) {
     on_move_selected(parent);
 }
 
-// The tree decides the neighbour: the parent (but never the loaded position, which the list does not
-// write as a move) or the first child, the main line. Called from the move list's keys and the plot's.
+// The tree decides the neighbour: the parent (including the loaded/start position at the root)
+// or the first child, the main line. Called from the move list's keys, the plot's, and the tab's.
 void AnalyzeTab::step_move(int delta) {
     MoveNode* next = nullptr;
     if (delta < 0) {
-        MoveNode* parent = m_current ? m_current->parent : nullptr;
-        if (parent && parent->ply > 0) next = parent;
+        next = m_current ? m_current->parent : nullptr;
     } else if (m_current && !m_current->children.empty()) {
         next = m_current->children.front().get();
     }
@@ -947,6 +951,53 @@ void AnalyzeTab::step_move(int delta) {
     on_move_selected(next);
     // The list rebuilds its buffer inside on_move_selected; reveal the new move once that is done.
     Glib::signal_idle().connect_once(sigc::mem_fun(m_moves_view, &MoveListView::scroll_to_current));
+}
+
+// The two boxes in this tab where Left/Right belong to the caret: the FEN entry and the pasted-PGN
+// text view. Walked by hand rather than with is_ancestor(), which excludes the widget itself — the
+// PGN view takes the focus directly, while a Gtk::Entry hands it to an inner GtkText child.
+bool AnalyzeTab::focus_is_text_input() {
+    Gtk::Root* root = get_root();
+    for (Gtk::Widget* w = root ? root->get_focus() : nullptr; w; w = w->get_parent()) {
+        if (w == &m_fen_entry || w == &m_pgn_view) return true;
+    }
+    return false;
+}
+
+// One controller for the whole window, in the capture phase: it sees a key before the focused widget
+// does, so the arrows work whatever is focused — a button, an engine card, the move list, the plot.
+// It is installed once the tab is first shown, because that is the first moment the widget has a
+// window to attach to.
+void AnalyzeTab::install_window_keys() {
+    if (m_window_keys_installed) return;
+    auto* window = dynamic_cast<Gtk::Window*>(get_root());
+    if (!window) return;
+    m_window_keys_installed = true;
+
+    auto keys = Gtk::EventControllerKey::create();
+    keys->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
+    keys->signal_key_pressed().connect(
+        sigc::mem_fun(*this, &AnalyzeTab::on_tab_key_pressed), false);
+    window->add_controller(keys);
+}
+
+// Left/Right are the tab's, not the focus widget's: the position under the pointer used to decide
+// whether stepping worked at all, so a button or the board swallowed the keys. The two text boxes opt
+// out so their caret still moves.
+bool AnalyzeTab::on_tab_key_pressed(guint keyval, guint, Gdk::ModifierType state) {
+    // The controller lives on the window for the app's lifetime; `mapped` is what says this tab, not
+    // Play or Setup, is the visible page.
+    if (!get_mapped()) return false;
+    if (keyval != GDK_KEY_Left && keyval != GDK_KEY_Right) return false;
+    // Ctrl/Shift/Alt + arrow is a different gesture (word-wise caret movement, selections). Only the
+    // bare keys are stepping, and a modified key is not consumed.
+    if ((state & (Gdk::ModifierType::CONTROL_MASK | Gdk::ModifierType::ALT_MASK |
+                  Gdk::ModifierType::SHIFT_MASK)) != Gdk::ModifierType::NO_MODIFIER_MASK) {
+        return false;
+    }
+    if (focus_is_text_input()) return false;
+    step_move(keyval == GDK_KEY_Left ? -1 : 1);
+    return true;
 }
 
 // Replaces the position being analysed for every running engine. A search already running is
