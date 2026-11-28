@@ -74,7 +74,8 @@ pasted PGN is read into the same move tree.
 - **Mate.** A forced mate is reported to the bar as a mate, which fills it completely for the winner;
   the plot caps its y range at ±1000 cp. Ordinary centipawn scores are not clamped, so the bar label
   shows the real value. A checkmated side to move (`mate 0`) is
-  a win for the other side. The status line names the winner and the mate length.
+  a win for the other side. The status line reads a mate the way the bar does — `M7`, or `checkmate`
+  once it is delivered — not the placeholder `±10.00 pawns` the UCI conversion stores for it.
 - **Bar scale.** The bar uses the logistic curve lichess uses for winning chances, so a normal score
   never fills it: -1 pawn shows about 40% white, -6 pawns about 9%, and only a forced mate fills it.
 - **Score label.** The bar carries its score as text: pawns with a sign, or `M<n>` for a forced mate

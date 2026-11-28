@@ -98,6 +98,8 @@ private:
     void load_captured_pieces();
     // Re-derives both captured rows and the material lead from m_material_baseline and m_fen.
     void update_captured_pieces();
+    // File letters and rank numbers in the board's outer corners, following a flip.
+    void draw_coordinates(const Cairo::RefPtr<Cairo::Context>& cr, double sq_w, double sq_h) const;
     // One row of small piece icons and, when this side is ahead, the material lead, right-aligned
     // to `board_right` so it reads outwards from the board like lichess's player bar.
     void draw_captured_row(const Cairo::RefPtr<Cairo::Context>& cr,

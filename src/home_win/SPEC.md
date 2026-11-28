@@ -100,6 +100,21 @@ both paths at once.
   off the board, cancels. One gesture (`Gtk::GestureDrag`) handles both, so a click is recognised at
   release rather than at press.
 
+## Coordinates
+
+Small grey `a`–`h` and `1`–`8` labels mark the board's edges: a file letter in the bottom-right corner
+of every square on the bottom rank, a rank number in the top-left corner of every square on the left
+file. Both describe the board *as displayed*, so `flip_board()` moves them with the squares they name
+and reverses their order.
+
+- **Two greys, one quiet pair.** A dark grey on the light squares and a light one on the dark squares,
+  both partly transparent: a single mid grey would wash out against one of the two wood tones. They
+  are labels you find when you look for them, not pieces.
+- **Drawn after the highlights, before the pieces.** A selected or last-moved square cannot wash them
+  out, while a piece still sits on top of them.
+- **Sized from the square.** 0.19 of a square's height, 6% in from the corner, so they scale with the
+  board and never crowd the piece.
+
 ## Evaluation bar
 
 The widget can draw a vertical evaluation bar to the right of the board, off by default. The Analyze

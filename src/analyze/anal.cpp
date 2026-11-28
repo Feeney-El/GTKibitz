@@ -93,6 +93,14 @@ std::string pawns_text(int white_cp) {
     return out.str();
 }
 
+// One score as the status line reads it. A forced mate is its distance, the way the evaluation bar
+// labels it: the ±1000 cp the UCI mate was converted to is a placeholder for the bar, not a score a
+// player can read as "+10.00 pawns".
+std::string score_text(bool mate, int mate_moves, int white_centipawns) {
+    if (!mate) return pawns_text(white_centipawns) + " pawns";
+    return mate_moves == 0 ? "checkmate" : "M" + std::to_string(mate_moves);
+}
+
 int live_limit_index(SearchLimitMode mode) {
     switch (mode) {
     case SearchLimitMode::Unlimited: return 0;
@@ -1177,19 +1185,9 @@ void AnalyzeTab::on_evaluation_finished() {
     }
 
     // The bar and the status line stay single-valued, so the first engine with a score drives them.
+    // The status text itself comes from update_eval_status(), the one place that formats it.
     if (have_primary) {
         m_board_analyze.set_evaluation(primary.white_centipawns, primary.mate, primary.mate_moves);
-
-        const std::string winner = primary.white_centipawns > 0 ? "White" : "Black";
-        if (primary.mate && primary.mate_moves == 0) {
-            m_eval_status.set_text("Checkmate: " + winner + " wins");
-        } else if (primary.mate) {
-            m_eval_status.set_text("Mate in " + std::to_string(primary.mate_moves) + " for " + winner +
-                                   ", depth " + std::to_string(primary.depth));
-        } else {
-            m_eval_status.set_text("Evaluation (White): " + pawns_text(primary.white_centipawns) +
-                                   " pawns, depth " + std::to_string(primary.depth));
-        }
     }
     update_eval_status();
 }
@@ -1219,8 +1217,9 @@ void AnalyzeTab::update_eval_status() {
     for (const auto& run : m_runs) {
         if (!run->engine || !run->has_score) continue;
         m_eval_status.set_text(std::to_string(running) + " engine" + (running == 1 ? "" : "s") +
-                               " · " + run->name + ": " + pawns_text(run->white_centipawns) +
-                               " pawns, depth " + std::to_string(run->depth) +
+                               " · " + run->name + ": " +
+                               score_text(run->mate, run->mate_moves, run->white_centipawns) +
+                               ", depth " + std::to_string(run->depth) +
                                (run->best_move.empty() ? "" : " · best " + run->best_move));
         return;
     }

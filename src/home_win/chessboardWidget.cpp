@@ -1015,6 +1015,9 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
         cr->restore();
     }
     
+    // 4b. File and rank labels, over the highlights so a highlighted square cannot hide them.
+    draw_coordinates(cr, sq_w, sq_h);
+
     // 5. Pieces that vanished between the two positions fade out where they stood. They are
     //    drawn under the current pieces, so the piece that takes a captured square covers them.
     const bool sliding = animation_running();
@@ -1238,6 +1241,45 @@ void ChessboardWidget::draw_captured_row(const Cairo::RefPtr<Cairo::Context>& cr
         cr->set_source_rgb(0.27, 0.27, 0.27);
         cr->move_to(x + kCapturedBadgeGap, baseline);
         cr->show_text(badge);
+    }
+    cr->restore();
+}
+
+void ChessboardWidget::draw_coordinates(const Cairo::RefPtr<Cairo::Context>& cr,
+                                        double sq_w, double sq_h) const {
+    // A dark grey on the light squares and a light one on the dark squares: a single mid grey would
+    // wash out against one of the two wood tones, while a pair stays legible and still quiet.
+    const auto set_grey = [&cr](bool dark_square) {
+        if (dark_square) cr->set_source_rgba(0.95, 0.95, 0.95, 0.50);
+        else cr->set_source_rgba(0.30, 0.30, 0.30, 0.55);
+    };
+
+    cr->save();
+    cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL,
+                         Cairo::ToyFontFace::Weight::BOLD);
+    cr->set_font_size(sq_h * 0.19);
+    const double inset = sq_h * 0.06;
+
+    // The bottom rank and the left file are the board as it is displayed, so a flip moves the labels
+    // with the squares they name and reverses the letters and numbers.
+    for (int vc = 0; vc < 8; ++vc) {
+        const std::string letter(1, static_cast<char>('a' + (m_is_flipped ? 7 - vc : vc)));
+        const auto [row, col] = visual_to_logical(7, vc);
+        Cairo::TextExtents ext;
+        cr->get_text_extents(letter, ext);
+        set_grey((row + col) % 2 == 1);
+        cr->move_to((vc + 1) * sq_w - inset - ext.width,
+                    8 * sq_h - inset - (ext.y_bearing + ext.height));
+        cr->show_text(letter);
+    }
+    for (int vr = 0; vr < 8; ++vr) {
+        const std::string number = std::to_string(m_is_flipped ? vr + 1 : 8 - vr);
+        const auto [row, col] = visual_to_logical(vr, 0);
+        Cairo::TextExtents ext;
+        cr->get_text_extents(number, ext);
+        set_grey((row + col) % 2 == 1);
+        cr->move_to(inset, vr * sq_h + inset - ext.y_bearing);
+        cr->show_text(number);
     }
     cr->restore();
 }
