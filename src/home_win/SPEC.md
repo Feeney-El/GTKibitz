@@ -27,6 +27,11 @@ both paths at once.
 - **Validation of a loaded FEN is the widget's**, not the caller's: `set_fen()` decides whether a
   position is loadable, and callers only branch on its result. Callers own the user-facing message
   and the decision to offer input in the first place.
+- **Which pieces are drawn is configuration, not code.** The board's twelve piece images come from
+  `static/piece/<set>/`, where `<set>` is `AppConfig::piece_set()` — the choice made in Setup >
+  Appearance. Each file may be `.svg` or `.png`; a set that does not supply all twelve falls back to
+  `fresca` (with a warning on stderr) rather than drawing an empty board. The captured-piece rows
+  keep the `companion` set, which is small, icon-sized and deliberately shadowed.
 
 ## Decisions
 

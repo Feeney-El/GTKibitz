@@ -8,9 +8,16 @@ SetupTab::SetupTab() : Gtk::Paned(Gtk::Orientation::HORIZONTAL) {
     engines_row->set_xalign(0.0);
     engines_row->set_margin(10);
     m_section_list.append(*engines_row);
+
+    auto appearance_row = Gtk::make_managed<Gtk::Label>("Appearance");
+    appearance_row->set_xalign(0.0);
+    appearance_row->set_margin(10);
+    m_section_list.append(*appearance_row);
+
     m_section_list.signal_row_selected().connect(sigc::mem_fun(*this, &SetupTab::on_section_selected));
 
     m_stack.add(m_engines_page, "engines", "Engines");
+    m_stack.add(m_appearance_page, "appearance", "Appearance");
     m_stack.set_visible_child("engines");
 
     m_sidebar.set_size_request(180, -1);
@@ -30,5 +37,11 @@ SetupTab::SetupTab() : Gtk::Paned(Gtk::Orientation::HORIZONTAL) {
 }
 
 void SetupTab::on_section_selected(Gtk::ListBoxRow* row) {
-    if (row && row->get_index() == 0) m_stack.set_visible_child("engines");
+    if (!row) return;
+    // The sidebar order is the stack's section list: one row per page, in the order added above.
+    switch (row->get_index()) {
+    case 1: m_stack.set_visible_child("appearance"); break;
+    case 0:
+    default: m_stack.set_visible_child("engines"); break;
+    }
 }

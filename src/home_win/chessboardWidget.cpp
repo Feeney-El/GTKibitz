@@ -3,6 +3,7 @@
 #include "castling.h"         // rook squares of a castling move
 #include "chess_logic_rs.h" // Rust FFI bindings
 #include "color_utils.h"
+#include "src/config/app_config.h"
 #include "src/sound/sound_player.h"
 
 #include <cairomm/surface.h>
@@ -43,6 +44,9 @@ constexpr double kCapturedRightMargin = 8.0;
 // The position both a new board and the captured rows start from.
 constexpr const char* kStartFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
+// The piece set the app ships with, and what an unusable choice in config.json falls back to.
+constexpr const char* kFallbackPieceSet = "fresca";
+
 // One piece SVG rasterized at 64 px. Empty when it will not load, which is reported here.
 Cairo::RefPtr<Cairo::ImageSurface> load_piece_surface(const std::string& path) {
     try {
@@ -57,6 +61,17 @@ Cairo::RefPtr<Cairo::ImageSurface> load_piece_surface(const std::string& path) {
         std::cerr << "Failed to load piece: " << path << " " << e.what() << std::endl;
         return {};
     }
+}
+
+// One piece from a set folder. The sets ship as SVG; a hand-made one may be PNG, so both are tried.
+Cairo::RefPtr<Cairo::ImageSurface> load_piece_from_set(const std::string& directory,
+                                                       const std::string& name) {
+    for (const char* extension : {".svg", ".png"}) {
+        const std::string path = directory + name + extension;
+        if (!g_file_test(path.c_str(), G_FILE_TEST_EXISTS)) continue;
+        if (auto surface = load_piece_surface(path)) return surface;
+    }
+    return {};
 }
 
 // Two-character piece code from the logic library; an empty square arrives as "  ".
@@ -209,8 +224,12 @@ ChessboardWidget::ChessboardWidget() {
     }
 
     // 2. Load 512x512 Crisp SVG Pieces, and the companion set for the captured rows
+    m_piece_set = AppConfig::instance().piece_set();
     load_pieces();
     load_captured_pieces();
+    // Setup > Appearance writes the choice to AppConfig; every open board picks it up from here.
+    AppConfig::instance().signal_piece_set_changed().connect(
+        sigc::mem_fun(*this, &ChessboardWidget::on_piece_set_changed));
 
     // 3. Set Default Starting Position — and the baseline the captured-piece rows count from
     m_material_baseline = kStartFen;
@@ -233,17 +252,43 @@ ChessboardWidget::~ChessboardWidget() {
 }
 
 void ChessboardWidget::load_pieces() {
-
-    std::vector<std::string> names ={
+    const std::vector<std::string> names ={
         "wP", "wR", "wN", "wB", "wQ", "wK",
         "bP", "bR", "bN", "bB", "bQ", "bK",
     };
 
-    for (const auto& piece_name: names) {
-        if (auto surface = load_piece_surface("static/piece/fresca/" + piece_name + ".svg")) {
-            m_pieces[piece_name] = surface;
+    auto load = [&names](const std::string& set) {
+        std::map<std::string, Cairo::RefPtr<Cairo::ImageSurface>> pieces;
+        const std::string directory = "static/piece/" + set + "/";
+        for (const auto& piece_name : names) {
+            if (auto surface = load_piece_from_set(directory, piece_name)) {
+                pieces[piece_name] = surface;
+            }
         }
+        return pieces;
+    };
+
+    auto pieces = load(m_piece_set);
+    // A set that a hand-edited config.json names but the folder no longer holds would leave an
+    // empty board, so anything short of all twelve files falls back to the shipped set.
+    if (pieces.size() != names.size() && m_piece_set != kFallbackPieceSet) {
+        std::cerr << "Piece set '" << m_piece_set << "' is incomplete; using " << kFallbackPieceSet
+                  << "." << std::endl;
+        m_piece_set = kFallbackPieceSet;
+        pieces = load(m_piece_set);
     }
+    m_pieces = std::move(pieces);
+}
+
+void ChessboardWidget::set_piece_set(const std::string& set) {
+    if (set == m_piece_set) return;
+    m_piece_set = set;
+    load_pieces(); // may fall back, which updates m_piece_set
+    queue_draw();
+}
+
+void ChessboardWidget::on_piece_set_changed() {
+    set_piece_set(AppConfig::instance().piece_set());
 }
 
 void ChessboardWidget::load_captured_pieces() {

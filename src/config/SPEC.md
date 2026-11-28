@@ -24,7 +24,7 @@ engine before it is saved (`src/engines/engine_probe.{h,cpp}`).
 ## Schema
 
 ```json
-{ "version": 1, "engines": [ { "name": "...", "path": "...", "options": { "Name": "value" }, "go": "go depth {depth}", "color": "#1A73E8", "analyze_live": { "mode": "unlimited", "value": 0 }, "analyze_evaluation": { "mode": "engine-default", "value": 0 } } ] }
+{ "version": 1, "piece_set": "fresca", "engines": [ { "name": "...", "path": "...", "options": { "Name": "value" }, "go": "go depth {depth}", "color": "#1A73E8", "analyze_live": { "mode": "unlimited", "value": 0 }, "analyze_evaluation": { "mode": "engine-default", "value": 0 } } ] }
 ```
 
 - `name` is the identity an engine is known by in the app; it is unique.
@@ -39,6 +39,10 @@ engine before it is saved (`src/engines/engine_probe.{h,cpp}`).
   the Play `go` command.
 - `color` is the `#RRGGBB` colour of that engine's best-move arrow in Analyze. It is filled from a
   palette when missing and written back when the user picks a new one.
+- `piece_set` is the folder under `static/piece` the boards draw their pieces from — `fresca` when the
+  key is absent, which is also what an incomplete set falls back to. Only a plain directory name is
+  accepted, so a hand-edited file cannot point the loader outside that folder. `set_piece_set()` saves
+  it and emits `signal_piece_set_changed()`, which every open board listens to.
 
 ## Decisions
 

@@ -10,7 +10,7 @@ references: [app-config, play-tab, analyze-tab]
 
 The Setup tab (`src/setup/setup_tab.{h,cpp}`) is where the user configures the app. It sits beside Play
 and Analyze. Its body is two panes split vertically, like Chrome's vertical tabs: a sidebar of sections on
-the left and the chosen section on the right. Engines is the first section.
+the left and the chosen section on the right. Engines is the first section, Appearance the second.
 
 ## Boundary
 
@@ -31,6 +31,19 @@ the left and the chosen section on the right. Engines is the first section.
     same signal.
 - **Feedback** is one status line under the form: green for success, red for a refusal, with the reason.
 - **A broken config** (see `app-config`) shows its message above the list, and Add is disabled.
+
+## Appearance section
+
+- **One setting so far: the pieces.** `src/setup/appearance_page.{h,cpp}` offers one radio button per
+  piece set — every directory under `static/piece` that holds at least a white king, so a set dropped
+  in later appears without a code change. Each button previews its own white king, and the label is
+  the directory name capitalised.
+- **Choosing one is the whole save.** The page never keeps state of its own: it calls
+  `AppConfig::set_piece_set()`, which writes `config.json`, and the status line under the frame says
+  what was applied or that the file could not be written. The open boards reload their pieces from
+  `signal_piece_set_changed()`.
+- **The current set is marked before the buttons are connected**, so merely opening the page reports
+  nothing and writes nothing.
 
 ## Decisions
 

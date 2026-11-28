@@ -64,6 +64,15 @@ public:
     const std::string& path() const { return m_path; }
     const std::string& error() const { return m_error; }
 
+    // The board's piece set: the name of a directory under static/piece. `fresca` until the user
+    // picks another one in Setup > Appearance.
+    const std::string& piece_set() const { return m_piece_set; }
+    // Saves the chosen set and notifies the open boards, which reload their piece surfaces. The
+    // name has to be a plain directory name; the caller offers only sets that exist.
+    bool set_piece_set(const std::string& name);
+    // Emitted after a different piece set is saved.
+    sigc::signal<void()> signal_piece_set_changed() { return m_piece_set_changed; }
+
     // Emitted after the engine list changes.
     sigc::signal<void()> signal_engines_changed() { return m_engines_changed; }
     // Emitted after an engine's arrow colour is saved, so open cards can update their swatch.
@@ -81,6 +90,8 @@ private:
     std::vector<EngineEntry> m_engines;
     std::string m_error;
     bool m_writable = true;
+    std::string m_piece_set = "fresca";
     sigc::signal<void()> m_engines_changed;
     sigc::signal<void()> m_engine_colors_changed;
+    sigc::signal<void()> m_piece_set_changed;
 };

@@ -54,6 +54,11 @@ public:
     // Off: clicks are ignored (used when a game is over). Engine moves still play.
     void set_input_enabled(bool enabled);
 
+    // The directory under static/piece the board's pieces come from — the set chosen in
+    // Setup > Appearance. An incomplete or missing set falls back to the shipped one.
+    void set_piece_set(const std::string& set);
+    const std::string& piece_set() const { return m_piece_set; }
+
     // Evaluation bar to the right of the board; only the Analyze tab turns it on.
     void set_evaluation_bar_visible(bool visible);
     // Score from White's point of view, in centipawns (+ = White better). `mate` means the
@@ -93,6 +98,8 @@ protected:
 
 private:
     void load_pieces();
+    // Follows AppConfig when the set is changed from Setup > Appearance.
+    void on_piece_set_changed();
     // The same pieces for the captured rows: the companion set, plus a black silhouette of each
     // so a white piece stays visible on the light background at icon size.
     void load_captured_pieces();
@@ -175,6 +182,8 @@ private:
     // Cairo Assets
     Cairo::RefPtr<Cairo::ImageSurface> m_board_surface;
     std::map<std::string, Cairo::RefPtr<Cairo::ImageSurface>> m_pieces;
+    // Which directory under static/piece those surfaces came from.
+    std::string m_piece_set = "fresca";
     std::map<std::string, Cairo::RefPtr<Cairo::ImageSurface>> m_captured_pieces;
     std::map<std::string, Cairo::RefPtr<Cairo::ImageSurface>> m_captured_shadows;
 

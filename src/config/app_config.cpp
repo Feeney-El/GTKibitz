@@ -75,6 +75,16 @@ const char* const kPalette[] = {
     "#5D4037", // brown
 };
 constexpr size_t kPaletteSize = sizeof(kPalette) / sizeof(kPalette[0]);
+
+// The board's pieces until the user picks another set in Setup > Appearance.
+constexpr const char* kDefaultPieceSet = "fresca";
+
+// A piece set is a directory name under static/piece, nothing more: no separators, no "..", so a
+// value from a hand-edited config.json can never point the loader outside that folder.
+bool is_plain_directory_name(const std::string& name) {
+    if (name.empty() || name == "." || name == "..") return false;
+    return name.find('/') == std::string::npos && name.find('\\') == std::string::npos;
+}
 }
 
 AppConfig& AppConfig::instance() {
@@ -122,6 +132,7 @@ bool AppConfig::load() {
     m_engines.clear();
     m_error.clear();
     m_writable = true;
+    m_piece_set = kDefaultPieceSet;
 
     if (!fs::exists(m_path)) {
         seed_defaults();
@@ -158,6 +169,12 @@ bool AppConfig::load() {
             }
             m_engines.push_back(entry);
         }
+
+        // Optional: an older config has no piece set, and `fresca` stays.
+        if (root.contains("piece_set") && root["piece_set"].is_string()) {
+            const std::string set = root["piece_set"].get<std::string>();
+            if (is_plain_directory_name(set)) m_piece_set = set;
+        }
     } catch (const std::exception& e) {
         m_error = std::string("config.json could not be read (") + e.what() + "). It will not be overwritten.";
         m_engines.clear();
@@ -183,7 +200,7 @@ bool AppConfig::save() {
         for (const auto& [key, value] : entry.options) item["options"][key] = value;
         engines.push_back(item);
     }
-    const json root = {{"version", kConfigVersion}, {"engines", engines}};
+    const json root = {{"version", kConfigVersion}, {"piece_set", m_piece_set}, {"engines", engines}};
 
     // Written to a temporary file and renamed, so a crash cannot leave a half-written config.
     // On Windows rename() refuses to replace an existing file, so remove the old one first.
@@ -265,4 +282,20 @@ bool AppConfig::set_engine_analysis_limits(const std::string& name, const Search
         return false;
     }
     return false;
+}
+
+bool AppConfig::set_piece_set(const std::string& name) {
+    if (!is_plain_directory_name(name)) return false;
+    if (name == m_piece_set) return true;
+
+    const std::string previous = m_piece_set;
+    m_piece_set = name;
+    // The boards follow the file, not the other way round: a set that could not be written is not
+    // applied either.
+    if (!save()) {
+        m_piece_set = previous;
+        return false;
+    }
+    m_piece_set_changed();
+    return true;
 }
