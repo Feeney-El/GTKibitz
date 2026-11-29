@@ -31,10 +31,126 @@ struct Level {
     MoveNode* cursor;
 };
 
+// Parses "H:MM:SS(.frac)", "MM:SS(.frac)", or "SS(.frac)" into milliseconds, or -1 on failure.
+int parse_hms_ms(const std::string& raw) {
+    std::string s = raw;
+    while (!s.empty() && std::isspace(uc(s.front()))) s.erase(s.begin());
+    while (!s.empty() && std::isspace(uc(s.back()))) s.pop_back();
+    if (s.empty()) return -1;
+
+    // Split optional fractional seconds.
+    int frac_ms = 0;
+    if (const size_t dot = s.find('.'); dot != std::string::npos) {
+        const std::string frac = s.substr(dot + 1);
+        s = s.substr(0, dot);
+        if (frac.empty()) return -1;
+        int scale = 100;
+        for (char c : frac) {
+            if (!std::isdigit(uc(c))) return -1;
+            if (scale > 0) {
+                frac_ms += (c - '0') * scale;
+                scale /= 10;
+            }
+        }
+    }
+
+    std::vector<int> parts;
+    std::istringstream in(s);
+    std::string part;
+    while (std::getline(in, part, ':')) {
+        if (part.empty()) return -1;
+        for (char c : part) {
+            if (!std::isdigit(uc(c))) return -1;
+        }
+        parts.push_back(std::stoi(part));
+    }
+    if (parts.empty() || parts.size() > 3) return -1;
+
+    long long total_seconds = 0;
+    for (int v : parts) total_seconds = total_seconds * 60 + v;
+    return static_cast<int>(total_seconds * 1000 + frac_ms);
+}
+
+// Parses a PGN [TimeControl "600"] or [TimeControl "600+5"] base time in milliseconds, or -1.
+int parse_time_control_ms(const std::string& value) {
+    if (value.empty() || value == "-" || value == "?") return -1;
+    size_t i = 0;
+    while (i < value.size() && std::isdigit(uc(value[i]))) ++i;
+    if (i == 0) return -1;
+    // Reject correspondence style like "1/86400".
+    if (i < value.size() && value[i] != '+') return -1;
+    try {
+        const long long seconds = std::stoll(value.substr(0, i));
+        if (seconds <= 0 || seconds > 86400) return -1;
+        return static_cast<int>(seconds * 1000);
+    } catch (...) {
+        return -1;
+    }
+}
+
+// Extracts [%clk ...], [%timestamp ...], and [%emt ...] tags from a brace comment body.
+// Chess.com wraps lines inside comments (e.g. "[%clk\n0:09:57.1][%timestamp\n11]"), so any
+// whitespace is allowed between the tag name and its value.
+void parse_comment_clocks(const std::string& comment, MoveNode* node, MoveTree& tree) {
+    if (!node) return;
+    size_t pos = 0;
+    while ((pos = comment.find("[%", pos)) != std::string::npos) {
+        const size_t close = comment.find(']', pos + 2);
+        if (close == std::string::npos) break;
+        const std::string body = comment.substr(pos + 2, close - (pos + 2));
+        pos = close + 1;
+
+        size_t name_end = 0;
+        while (name_end < body.size() && !std::isspace(uc(body[name_end]))) ++name_end;
+        std::string tag = body.substr(0, name_end);
+        for (char& ch : tag) ch = static_cast<char>(std::tolower(uc(ch)));
+
+        size_t val_start = name_end;
+        while (val_start < body.size() && std::isspace(uc(body[val_start]))) ++val_start;
+        size_t val_end = body.size();
+        while (val_end > val_start && std::isspace(uc(body[val_end - 1]))) --val_end;
+        const std::string value = body.substr(val_start, val_end - val_start);
+        if (value.empty()) continue;
+
+        if (tag == "clk") {
+            const int ms = parse_hms_ms(value);
+            if (ms >= 0) {
+                node->clock_ms = ms;
+                tree.set_has_clocks(true);
+            }
+        } else if (tag == "timestamp") {
+            bool all_digits = true;
+            for (char c : value) {
+                if (!std::isdigit(uc(c))) {
+                    all_digits = false;
+                    break;
+                }
+            }
+            if (all_digits) {
+                try {
+                    // Chess.com [%timestamp N] is move duration in tenths of a second (deciseconds).
+                    const long long ds = std::stoll(value);
+                    if (ds >= 0 && ds <= 864000) {
+                        node->spent_ms = static_cast<int>(ds * 100);
+                        tree.set_has_clocks(true);
+                    }
+                } catch (...) {}
+            }
+        } else if (tag == "emt" && node->spent_ms < 0) {
+            const int ms = parse_hms_ms(value);
+            if (ms >= 0) {
+                node->spent_ms = ms;
+                tree.set_has_clocks(true);
+            }
+        }
+    }
+}
+
 }
 
 bool parse_pgn(const std::string& text, MoveTree& tree, std::string& error) {
     std::string fen = kStartFen;
+    int initial_clock_ms = -1;
     const size_t n = text.size();
     size_t i = 0;
 
@@ -46,8 +162,13 @@ bool parse_pgn(const std::string& text, MoveTree& tree, std::string& error) {
         const std::string header = text.substr(i + 1, close - i - 1);
         const size_t open_quote = header.find('"');
         const size_t close_quote = header.rfind('"');
-        if (header.compare(0, 4, "FEN ") == 0 && open_quote != std::string::npos && close_quote > open_quote) {
-            fen = header.substr(open_quote + 1, close_quote - open_quote - 1);
+        if (open_quote != std::string::npos && close_quote > open_quote) {
+            const std::string val = header.substr(open_quote + 1, close_quote - open_quote - 1);
+            if (header.compare(0, 4, "FEN ") == 0) {
+                fen = val;
+            } else if (header.compare(0, 12, "TimeControl ") == 0) {
+                initial_clock_ms = parse_time_control_ms(val);
+            }
         }
         i = close + 1;
     }
@@ -58,6 +179,7 @@ bool parse_pgn(const std::string& text, MoveTree& tree, std::string& error) {
         return false;
     }
     tree.reset(fen);
+    if (initial_clock_ms >= 0) tree.set_initial_clock_ms(initial_clock_ms);
 
     std::vector<Level> open;
     MoveNode* cursor = tree.root();
@@ -71,6 +193,10 @@ bool parse_pgn(const std::string& text, MoveTree& tree, std::string& error) {
             ++i;
         } else if (c == '{') {
             const size_t end = text.find('}', i);
+            const size_t content_end = end == std::string::npos ? n : end;
+            if (last) {
+                parse_comment_clocks(text.substr(i + 1, content_end - (i + 1)), last, tree);
+            }
             i = end == std::string::npos ? n : end + 1;
         } else if (c == ';' || (c == '%' && line_start)) {
             const size_t end = text.find('\n', i);

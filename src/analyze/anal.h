@@ -144,6 +144,7 @@ protected:
     void on_engine_colors_changed();
     void refresh_engine_cards();
     void update_move_list();
+    void update_board_clocks();
     void on_move_selected(MoveNode* node);
     void on_pv_move_clicked(const PvLine& line, size_t move_index);
     // The move list's right-click menu: copy the moves up to `node`, copy the position after it, or

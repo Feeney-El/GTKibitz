@@ -85,6 +85,10 @@ void EngineCard::set_pv_lines(const std::vector<PvLine>& lines) {
     m_pv_lines.set_lines(lines);
 }
 
+void EngineCard::reset_pv_for_new_position() {
+    m_pv_lines.reset_for_new_position();
+}
+
 void EngineCard::clear_pv_lines() {
     m_pv_lines.clear();
 }

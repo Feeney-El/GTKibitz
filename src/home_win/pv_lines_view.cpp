@@ -52,6 +52,7 @@ PvLinesView::PvLinesView() : Gtk::Box(Gtk::Orientation::VERTICAL, 0) {
     m_text.set_wrap_mode(Gtk::WrapMode::WORD_CHAR);
     m_text.set_can_focus(false);
     m_text.set_hexpand(true);
+    m_text.set_vexpand(true);
     m_text.set_left_margin(6);
     m_text.set_right_margin(6);
     m_text.set_top_margin(4);
@@ -146,6 +147,22 @@ void PvLinesView::set_board_flipped(bool flipped) {
     m_preview_board.set_flipped(flipped);
 }
 
+void PvLinesView::lock_current_height() {
+    if (!get_visible()) return;
+    const int width = get_width();
+    const int height = get_height();
+    if (width > 0 && m_last_width > 0 && width > m_last_width + 24) {
+        // The pane was widened enough that wrapped lines may need less vertical space.
+        m_min_height = 0;
+        set_size_request(-1, -1);
+    }
+    if (width > 0) m_last_width = width;
+    if (height > m_min_height) {
+        m_min_height = height;
+        set_size_request(-1, m_min_height);
+    }
+}
+
 void PvLinesView::set_lines(const std::vector<PvLine>& lines) {
     if (lines.empty()) {
         clear();
@@ -163,11 +180,38 @@ void PvLinesView::set_lines(const std::vector<PvLine>& lines) {
     m_has_pending_lines = false;
     m_pending_lines.clear();
 
+    lock_current_height();
+
     if (lines == m_lines && get_visible()) return;
 
     m_lines = lines;
     rebuild_buffer();
     set_visible(true);
+}
+
+void PvLinesView::reset_for_new_position() {
+    hide_preview();
+    m_hovered.reset();
+    m_has_pending_lines = false;
+    m_pending_lines.clear();
+    m_lines.clear();
+    m_tag_hits.clear();
+    m_hover_tag.reset();
+    m_text.set_cursor(Glib::RefPtr<Gdk::Cursor>());
+
+    if (!get_visible()) {
+        if (auto buffer = m_text.get_buffer()) buffer->set_text("");
+        return;
+    }
+
+    // Keep the card's current height while waiting for the new position's lines so the scrolled
+    // engine pane does not shrink, clamp its scrollbar upward, and push the last card off-screen.
+    lock_current_height();
+    auto buffer = Gtk::TextBuffer::create();
+    m_text.set_buffer(buffer);
+    auto dim_tag = buffer->create_tag();
+    dim_tag->property_foreground().set_value("#777777");
+    buffer->insert_with_tag(buffer->end(), "Evaluating…", dim_tag);
 }
 
 void PvLinesView::clear() {
@@ -178,6 +222,9 @@ void PvLinesView::clear() {
     m_lines.clear();
     m_tag_hits.clear();
     m_hover_tag.reset();
+    m_min_height = 0;
+    m_last_width = 0;
+    set_size_request(-1, -1);
     m_text.set_cursor(Glib::RefPtr<Gdk::Cursor>());
     if (auto buffer = m_text.get_buffer()) buffer->set_text("");
     set_visible(false);

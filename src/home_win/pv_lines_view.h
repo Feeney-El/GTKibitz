@@ -26,6 +26,9 @@ public:
     ~PvLinesView() override;
 
     void set_lines(const std::vector<PvLine>& lines);
+    // Clears stale moves when the board position changes while the engine keeps running, keeping
+    // the widget's current height so the cards pane does not collapse and jump its scroll position.
+    void reset_for_new_position();
     void clear();
     void set_board_flipped(bool flipped);
     void detach_preview();
@@ -51,6 +54,7 @@ private:
     void show_preview_for(const Hit& hit);
     void hide_preview();
     void flush_pending_lines();
+    void lock_current_height();
 
     Gtk::TextView m_text;
     Gtk::Popover m_preview_popover;
@@ -65,6 +69,8 @@ private:
     std::vector<PvLine> m_pending_lines;
     bool m_has_pending_lines = false;
     bool m_board_flipped = false;
+    int m_min_height = 0;
+    int m_last_width = 0;
 
     std::map<const GtkTextTag*, Hit> m_tag_hits;
     std::optional<Hit> m_hovered;

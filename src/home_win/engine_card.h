@@ -28,6 +28,7 @@ public:
     // Reflect a colour that was saved elsewhere without emitting signal_color_changed().
     void set_color(const std::string& color_hex);
     void set_pv_lines(const std::vector<PvLine>& lines);
+    void reset_pv_for_new_position();
     void clear_pv_lines();
     void set_board_flipped(bool flipped);
     void detach_popovers();

@@ -32,11 +32,11 @@ constexpr double kDragThreshold = 4.0;
 // Room above and below the board. The evaluation bar's score label sits in it when the bar is shown,
 // and the captured-piece rows always do; it is reserved even with nothing to show, so the board does
 // not change size when the first piece is captured.
-constexpr double kBoardEdgeStrip = 18.0;
+constexpr double kBoardEdgeStrip = 22.0;
 // Captured pieces stay character-sized, as on lichess, and hug the board's top and bottom edges.
 constexpr double kCapturedIconSize = 14.0;
 constexpr double kCapturedBadgeGap = 5.0;
-constexpr double kCapturedEdgeGap = 3.0;
+constexpr double kCapturedEdgeGap = 4.0;
 // The row stops about one character short of the board's right edge: a bold badge's ink reaches past
 // its advance, and right at the edge the last digit of `+12` was cut in half.
 constexpr double kCapturedRightMargin = 8.0;
@@ -328,6 +328,26 @@ void ChessboardWidget::set_material_baseline(const std::string& fen) {
     m_material_baseline = fen;
     update_captured_pieces();
     queue_draw();
+}
+
+void ChessboardWidget::set_clock_display(const std::string& white_clock, const std::string& white_spent,
+                                         const std::string& black_clock, const std::string& black_spent,
+                                         bool white_to_move) {
+    if (m_white_clock == white_clock && m_white_spent == white_spent &&
+        m_black_clock == black_clock && m_black_spent == black_spent &&
+        m_clock_white_to_move == white_to_move) {
+        return;
+    }
+    m_white_clock = white_clock;
+    m_white_spent = white_spent;
+    m_black_clock = black_clock;
+    m_black_spent = black_spent;
+    m_clock_white_to_move = white_to_move;
+    queue_draw();
+}
+
+void ChessboardWidget::clear_clock_display() {
+    set_clock_display({}, {}, {}, {}, true);
 }
 
 bool ChessboardWidget::set_fen(const std::string& fen, bool keep_evaluation, bool animate) {
@@ -922,18 +942,32 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
     const bool white_on_top = m_is_flipped;
     const bool white_ahead = m_material_lead > 0;
     const bool black_ahead = m_material_lead < 0;
+    const double top_strip_y = offset_y - kCapturedEdgeGap - kCapturedIconSize;
+    const double bottom_strip_y = offset_y + board_h + kCapturedEdgeGap;
+    const double top_clock_right = draw_clock_badge(
+        cr,
+        white_on_top ? m_white_clock : m_black_clock,
+        white_on_top ? m_white_spent : m_black_spent,
+        white_on_top ? m_clock_white_to_move : !m_clock_white_to_move,
+        offset_x, top_strip_y);
+    const double bottom_clock_right = draw_clock_badge(
+        cr,
+        white_on_top ? m_black_clock : m_white_clock,
+        white_on_top ? m_black_spent : m_white_spent,
+        white_on_top ? !m_clock_white_to_move : m_clock_white_to_move,
+        offset_x, bottom_strip_y);
     draw_captured_row(cr,
                       white_on_top ? m_captured_by_white : m_captured_by_black,
                       white_on_top ? (white_ahead ? m_material_lead : 0)
                                    : (black_ahead ? -m_material_lead : 0),
-                      offset_x, offset_x + board_w - kCapturedRightMargin,
-                      offset_y - kCapturedEdgeGap - kCapturedIconSize);
+                      top_clock_right, offset_x + board_w - kCapturedRightMargin,
+                      top_strip_y);
     draw_captured_row(cr,
                       white_on_top ? m_captured_by_black : m_captured_by_white,
                       white_on_top ? (black_ahead ? -m_material_lead : 0)
                                    : (white_ahead ? m_material_lead : 0),
-                      offset_x, offset_x + board_w - kCapturedRightMargin,
-                      offset_y + board_h + kCapturedEdgeGap);
+                      bottom_clock_right, offset_x + board_w - kCapturedRightMargin,
+                      bottom_strip_y);
 
     // Evaluation bar, in device space, beside the board. White's share fills from the bottom.
     if (m_eval_bar_visible) {
@@ -1240,6 +1274,73 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
     }
 
     cr->restore();
+}
+
+double ChessboardWidget::draw_clock_badge(const Cairo::RefPtr<Cairo::Context>& cr,
+                                          const std::string& clock_text, const std::string& spent_text,
+                                          bool active, double board_left, double y_top) const {
+    if (clock_text.empty() && spent_text.empty()) return board_left;
+
+    cr->save();
+    double cursor_x = board_left;
+    const double pill_h = 16.0;
+    const double pill_y = y_top + (kCapturedIconSize - pill_h) / 2.0;
+
+    if (!clock_text.empty()) {
+        cr->select_font_face("Monospace", Cairo::ToyFontFace::Slant::NORMAL,
+                             Cairo::ToyFontFace::Weight::BOLD);
+        cr->set_font_size(11.0);
+        Cairo::TextExtents ext{};
+        cr->get_text_extents(clock_text, ext);
+
+        const double pad_x = 5.0;
+        const double pill_w = ext.width + 2.0 * pad_x;
+        const double r = 3.5;
+
+        // Rounded rectangle pill
+        cr->begin_new_sub_path();
+        cr->arc(cursor_x + pill_w - r, pill_y + r, r, -M_PI / 2.0, 0.0);
+        cr->arc(cursor_x + pill_w - r, pill_y + pill_h - r, r, 0.0, M_PI / 2.0);
+        cr->arc(cursor_x + r, pill_y + pill_h - r, r, M_PI / 2.0, M_PI);
+        cr->arc(cursor_x + r, pill_y + r, r, M_PI, 1.5 * M_PI);
+        cr->close_path();
+
+        if (active) {
+            cr->set_source_rgb(0.18, 0.18, 0.18);
+            cr->fill();
+            cr->set_source_rgb(1.0, 1.0, 1.0);
+        } else {
+            cr->set_source_rgb(0.93, 0.93, 0.93);
+            cr->fill_preserve();
+            cr->set_source_rgba(0.0, 0.0, 0.0, 0.18);
+            cr->set_line_width(1.0);
+            cr->stroke();
+            cr->set_source_rgb(0.22, 0.22, 0.22);
+        }
+
+        const double text_x = cursor_x + pad_x - ext.x_bearing;
+        const double text_y = pill_y + (pill_h - ext.height) / 2.0 - ext.y_bearing;
+        cr->move_to(text_x, text_y);
+        cr->show_text(clock_text);
+        cursor_x += pill_w;
+    }
+
+    if (!spent_text.empty()) {
+        if (!clock_text.empty()) cursor_x += 5.0;
+        cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL,
+                             Cairo::ToyFontFace::Weight::NORMAL);
+        cr->set_font_size(10.5);
+        Cairo::TextExtents ext{};
+        cr->get_text_extents(spent_text, ext);
+        const double text_y = pill_y + (pill_h - ext.height) / 2.0 - ext.y_bearing;
+        cr->set_source_rgb(0.45, 0.45, 0.45);
+        cr->move_to(cursor_x - ext.x_bearing, text_y);
+        cr->show_text(spent_text);
+        cursor_x += ext.width;
+    }
+
+    cr->restore();
+    return cursor_x + 6.0;
 }
 
 void ChessboardWidget::draw_captured_row(const Cairo::RefPtr<Cairo::Context>& cr,

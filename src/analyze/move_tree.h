@@ -12,6 +12,8 @@ struct MoveNode {
     int ply = 0;     // plies from the root
     int move_number = 0;
     bool white = false; // made by White
+    int clock_ms = -1;  // remaining clock after this move ([%clk]), -1 when absent
+    int spent_ms = -1;  // time spent on this move ([%timestamp] / [%emt]), -1 when absent
     MoveNode* parent = nullptr;
     std::vector<std::unique_ptr<MoveNode>> children; // children[0] is the main line, the rest are variations
 };
@@ -30,6 +32,11 @@ public:
 
     const std::string& root_fen() const { return m_root->fen; }
 
+    int initial_clock_ms() const { return m_initial_clock_ms; }
+    void set_initial_clock_ms(int ms) { m_initial_clock_ms = ms; }
+    bool has_clocks() const { return m_has_clocks; }
+    void set_has_clocks(bool has) { m_has_clocks = has; }
+
     // The UCI moves from the root to `node`, in order.
     std::vector<std::string> path_uci(const MoveNode* node) const;
 
@@ -38,4 +45,6 @@ public:
 
 private:
     std::unique_ptr<MoveNode> m_root = std::make_unique<MoveNode>();
+    int m_initial_clock_ms = -1;
+    bool m_has_clocks = false;
 };

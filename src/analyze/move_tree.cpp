@@ -6,6 +6,8 @@
 void MoveTree::reset(const std::string& root_fen) {
     m_root = std::make_unique<MoveNode>();
     m_root->fen = root_fen;
+    m_initial_clock_ms = -1;
+    m_has_clocks = false;
 }
 
 MoveNode* MoveTree::add(MoveNode* parent, const std::string& uci, const std::string& san, const std::string& fen) {

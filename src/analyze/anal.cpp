@@ -75,6 +75,14 @@ void resolve_pv_moves(const std::string& base_fen, const std::vector<std::string
     }
 }
 
+bool is_terminal_position(const std::string& fen, bool& is_checkmate) {
+    char buf[4096] = {0};
+    if (generate_valid_move(fen.c_str(), buf, sizeof buf) != 0) return false;
+    if (buf[0] != '\0') return false;
+    is_checkmate = (check_state_from_fen(fen.c_str()) == 2);
+    return true;
+}
+
 std::string trimmed(const Glib::ustring& text) {
     std::string s = text.raw();
     const auto first = s.find_first_not_of(" \t\r\n");
@@ -162,6 +170,42 @@ bool parse_info_line(const std::string& line, const std::string& fen, EvalResult
 std::string pawns_text(int white_cp) {
     std::ostringstream out;
     out << std::showpos << std::fixed << std::setprecision(2) << white_cp / 100.0;
+    return out.str();
+}
+
+std::string format_pgn_clock(int ms) {
+    if (ms < 0) return {};
+    const int total_tenths = (ms + 50) / 100;
+    const int tenths = total_tenths % 10;
+    const int total_seconds = total_tenths / 10;
+    const int seconds = total_seconds % 60;
+    const int total_minutes = total_seconds / 60;
+    const int minutes = total_minutes % 60;
+    const int hours = total_minutes / 60;
+
+    std::ostringstream out;
+    if (hours > 0) {
+        out << hours << ':' << std::setw(2) << std::setfill('0') << minutes << ':'
+            << std::setw(2) << std::setfill('0') << seconds;
+    } else {
+        out << std::setw(2) << std::setfill('0') << minutes << ':'
+            << std::setw(2) << std::setfill('0') << seconds;
+        if (tenths != 0 || total_seconds < 20) out << '.' << tenths;
+    }
+    return out.str();
+}
+
+std::string format_spent_time(int ms) {
+    if (ms < 0) return {};
+    const int total_tenths = (ms + 50) / 100;
+    const int tenths = total_tenths % 10;
+    const int total_seconds = total_tenths / 10;
+    std::ostringstream out;
+    if (total_seconds >= 60) {
+        out << (total_seconds / 60) << "m " << (total_seconds % 60) << '.' << tenths << 's';
+    } else {
+        out << total_seconds << '.' << tenths << 's';
+    }
     return out.str();
 }
 
@@ -850,19 +894,19 @@ void AnalyzeTab::stop_run(EngineRun& run) {
     {
         std::lock_guard<std::mutex> lock(run.mutex);
         run.stop = true;
+        run.cut_short = true;
         run.queue.clear();
         run.walk_total = 0;
         run.walk_done = 0;
-        if (run.searching) {
-            run.cut_short = true;
-            chess_engine_send(run.engine, "stop");
-        }
     }
     run.cv.notify_all();
+    // Terminate before joining: if the engine ignores `stop` (or is still starting up),
+    // `chess_engine_terminate` sends stop+quit and kills it after the grace period, closing its
+    // stdout pipe so the worker's blocking read always returns instead of deadlocking join().
+    chess_engine_terminate(run.engine);
     if (run.thread.joinable()) {
         run.thread.join();
     }
-    chess_engine_terminate(run.engine);
     chess_engine_destroy(run.engine);
     run.engine = nullptr;
     {
@@ -993,8 +1037,43 @@ void AnalyzeTab::on_plot_ply_clicked(int ply) {
 
 void AnalyzeTab::update_move_list() {
     m_moves_view.show(m_tree.root(), m_current);
-    // Every selection change goes through here, so the chart's solid line follows the move list.
+    // Every selection change goes through here, so the chart's solid line and clocks follow it.
     m_eval_plot.set_current_ply(m_current ? m_current->ply : -1);
+    update_board_clocks();
+}
+
+void AnalyzeTab::update_board_clocks() {
+    if (!m_tree.has_clocks() || !m_current) {
+        m_board_analyze.clear_clock_display();
+        return;
+    }
+
+    int white_ms = -1;
+    int black_ms = -1;
+    for (const MoveNode* node = m_current; node && node->parent; node = node->parent) {
+        if (node->white && white_ms < 0 && node->clock_ms >= 0) white_ms = node->clock_ms;
+        if (!node->white && black_ms < 0 && node->clock_ms >= 0) black_ms = node->clock_ms;
+        if (white_ms >= 0 && black_ms >= 0) break;
+    }
+    if (white_ms < 0) white_ms = m_tree.initial_clock_ms();
+    if (black_ms < 0) black_ms = m_tree.initial_clock_ms();
+
+    std::string white_spent;
+    std::string black_spent;
+    if (m_current->parent && m_current->spent_ms >= 0) {
+        const std::string spent = format_spent_time(m_current->spent_ms);
+        if (m_current->white) white_spent = spent;
+        else black_spent = spent;
+    }
+
+    std::istringstream fen_in(m_current->fen);
+    std::string board, side;
+    fen_in >> board >> side;
+    const bool white_to_move = side != "b";
+
+    m_board_analyze.set_clock_display(format_pgn_clock(white_ms), white_spent,
+                                      format_pgn_clock(black_ms), black_spent,
+                                      white_to_move);
 }
 
 void AnalyzeTab::on_move_selected(MoveNode* node) {
@@ -1154,7 +1233,7 @@ void AnalyzeTab::request_evaluation_all() {
                 chess_engine_send(run->engine, "stop");
             }
         }
-        if (cleared_live) run->card->clear_pv_lines();
+        if (cleared_live) run->card->reset_pv_for_new_position();
         run->cv.notify_all();
     }
     // Old arrows point to moves from the previous position; hide them until the engines answer.
@@ -1198,8 +1277,9 @@ void AnalyzeTab::show_plotted_score() {
 void AnalyzeTab::eval_worker(EngineRun& run) {
     chess_engine_send(run.engine, "uci");
     char* uci_reply = chess_engine_read_all_until(run.engine, "uciok");
-    const EngineProbe probe = parse_uci_reply(uci_reply ? uci_reply : "");
-    if (uci_reply) chess_engine_free_string(uci_reply);
+    if (!uci_reply) return;
+    const EngineProbe probe = parse_uci_reply(uci_reply);
+    chess_engine_free_string(uci_reply);
     auto declared = [&probe](const std::string& option) {
         return std::find(probe.options.begin(), probe.options.end(), option) != probe.options.end();
     };
@@ -1218,7 +1298,9 @@ void AnalyzeTab::eval_worker(EngineRun& run) {
     }
 
     chess_engine_send(run.engine, "isready");
-    chess_engine_free_string(chess_engine_read_until(run.engine, "readyok"));
+    char* ready = chess_engine_read_until(run.engine, "readyok");
+    if (!ready) return;
+    chess_engine_free_string(ready);
 
     int applied_multipv = -1;
     for (;;) {
@@ -1231,14 +1313,48 @@ void AnalyzeTab::eval_worker(EngineRun& run) {
             run.queue.pop_front();
         }
 
+        // Do not send `go` on checkmate or stalemate (0 legal moves): some UCI engines such as
+        // Stormphrax print "info string no legal moves" without a `bestmove`, which would leave
+        // stream_search() waiting forever and stall a whole-game walk at N-1/N positions.
+        bool is_checkmate = false;
+        if (is_terminal_position(request.fen, is_checkmate)) {
+            EvalResult terminal;
+            terminal.fen = request.fen;
+            terminal.ply = request.ply;
+            terminal.walk = request.walk;
+            terminal.walk_id = request.walk_id;
+            terminal.ok = true;
+            terminal.depth = 0;
+            terminal.multipv = 1;
+            if (is_checkmate) {
+                std::istringstream fen_in(request.fen);
+                std::string board, side;
+                fen_in >> board >> side;
+                terminal.mate = true;
+                terminal.mate_moves = 0;
+                terminal.white_centipawns = side == "b" ? kMateCp : -kMateCp;
+            } else {
+                terminal.mate = false;
+                terminal.mate_moves = 0;
+                terminal.white_centipawns = 0;
+            }
+            {
+                std::lock_guard<std::mutex> lock(run.mutex);
+                if (run.stop) return;
+                run.results.push_back(std::move(terminal));
+            }
+            m_eval_dispatcher.emit();
+            continue;
+        }
+
         if (!multipv_option.empty() && applied_multipv != request.multipv) {
             chess_engine_send(run.engine,
                               ("setoption name " + multipv_option + " value " +
                                std::to_string(request.multipv)).c_str());
             chess_engine_send(run.engine, "isready");
-            if (char* ready = chess_engine_read_until(run.engine, "readyok")) {
-                chess_engine_free_string(ready);
-            }
+            char* mpv_ready = chess_engine_read_until(run.engine, "readyok");
+            if (!mpv_ready) return;
+            chess_engine_free_string(mpv_ready);
             applied_multipv = request.multipv;
         }
 

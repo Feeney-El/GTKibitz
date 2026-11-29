@@ -84,6 +84,13 @@ public:
     // positions with set_fen() does not change it.
     void set_material_baseline(const std::string& fen);
 
+    // Optional per-side clock badges drawn at the left of the top/bottom board strips (Analyze tab
+    // when a loaded PGN carries [%clk] / [%timestamp] tags). Empty strings draw nothing.
+    void set_clock_display(const std::string& white_clock, const std::string& white_spent,
+                           const std::string& black_clock, const std::string& black_spent,
+                           bool white_to_move);
+    void clear_clock_display();
+
     // Signal emitted when the user makes a valid move with the mouse
     sigc::signal<void(const std::string& /* uci_move */)> signal_move_played() {
         return m_signal_move_played;
@@ -114,6 +121,11 @@ private:
     void draw_captured_row(const Cairo::RefPtr<Cairo::Context>& cr,
                            const std::vector<std::string>& pieces, int lead,
                            double board_left, double board_right, double y_top);
+    // Draws a compact clock pill (and optional move-spent duration) at the left of a board edge
+    // strip, returning the x coordinate past its right edge so captured pieces stay clear of it.
+    double draw_clock_badge(const Cairo::RefPtr<Cairo::Context>& cr,
+                            const std::string& clock_text, const std::string& spent_text,
+                            bool active, double board_left, double y_top) const;
     // Fills a board-state array from `fen`; empty squares read "  ". False when the FEN cannot be
     // read, which the public API has already ruled out.
     static bool decode_fen_board(const std::string& fen, std::string (&board)[8][8]);
@@ -180,6 +192,13 @@ private:
     std::vector<std::string> m_captured_by_white;
     std::vector<std::string> m_captured_by_black;
     int m_material_lead = 0;
+
+    // Optional PGN clock display in the top/bottom board strips (follows flip).
+    std::string m_white_clock;
+    std::string m_white_spent;
+    std::string m_black_clock;
+    std::string m_black_spent;
+    bool m_clock_white_to_move = true;
 
     // Cairo Assets
     Cairo::RefPtr<Cairo::ImageSurface> m_board_surface;
