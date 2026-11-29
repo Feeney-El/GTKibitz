@@ -102,11 +102,23 @@ pasted PGN is read into the same move tree.
   engine runs, its live search sets the bar.
 - **Bar motion.** `ChessboardWidget` eases the bar toward each new score (about 160 ms), so refinements
   glide instead of jumping.
-- **Best-move arrow.** The first move of the `pv` in the latest scored line is drawn on the board as an
-  arrow. It follows the same refinements as the bar, is cleared as soon as the position changes, and is
+- **Best-move and MultiPV arrows.** The first move of each `pv` in the latest scored lines is drawn on the
+  board as an arrow in the engine's saved colour. The best move (`multipv 1`) keeps the full thickness and
+  opacity, while alternative lines (`multipv >= 2`) are drawn thinner and more transparent underneath it.
+  Arrows follow the same refinements as the bar, are cleared as soon as the position changes, and are
   cleared when the engine stops. A result with no `pv` (checkmate) shows no arrow. A promotion also
   shows the promoted piece, semi-transparent, on the promotion square, so the engine's choice of queen,
   rook, bishop or knight is visible.
+- **Multiple lines (MultiPV) in engine cards.** Each engine's Settings dialog includes a **Multiple lines**
+  spin control (1–10, persisted as `analyze_multipv` in `config.json`). When the engine declares UCI
+  `MultiPV`, live analysis sets it to the configured count while whole-game Evaluation walks stay at `1`.
+  While an engine is running live, its card extends below the action buttons (`PvLinesView`,
+  `src/home_win/pv_lines_view.{h,cpp}`) to show each line's score and numbered SAN continuation (e.g.
+  `+2.00 1. Ne4 b5 2. Bc3 a3 ...`). Stopping the engine clears and hides those lines, collapsing the card.
+  Hovering a move highlights it and shows a floating mini-board preview (`MiniBoardWidget`,
+  `src/home_win/mini_board_widget.{h,cpp}`) of the board position after that move (respecting board flip
+  and piece set). Clicking a move appends the PV prefix up to that move into the move tree as a new
+  branch in the Moves list and navigates the board to that position.
 - **Plot x axis.** Plies since the position was loaded: the loaded position is 0, and each board move
   adds 1. Loading a FEN or a PGN clears every engine's history, because the ply axis restarts. A ply
   without a score gets no point, and the line joins the plies that have one. The y range follows the

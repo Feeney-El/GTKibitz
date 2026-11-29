@@ -3,7 +3,10 @@
 #include <gtkmm.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 
+#include "pv_lines_view.h"
+
 #include <string>
+#include <vector>
 
 // One card in the Analyze tab's engine pane. A card is permanently bound to one engine from
 // Setup: it has its own Start/Stop button, its own Evaluation toggle, its own status line and its
@@ -24,6 +27,10 @@ public:
     void set_plot_active(bool active);
     // Reflect a colour that was saved elsewhere without emitting signal_color_changed().
     void set_color(const std::string& color_hex);
+    void set_pv_lines(const std::vector<PvLine>& lines);
+    void clear_pv_lines();
+    void set_board_flipped(bool flipped);
+    void detach_popovers();
 
     // Both signals carry this card's engine name.
     sigc::signal<void(const std::string&)> signal_toggle_requested() { return m_toggle_requested; }
@@ -31,6 +38,7 @@ public:
     // The Evaluation toggle: whether this engine's score is drawn in the chart below.
     sigc::signal<void(const std::string&, bool)> signal_plot_toggled() { return m_plot_toggled; }
     sigc::signal<void(const std::string&)> signal_settings_requested() { return m_settings_requested; }
+    sigc::signal<void(const PvLine&, size_t)> signal_pv_move_clicked() { return m_pv_lines.signal_move_clicked(); }
 
 private:
     void on_color_changed();
@@ -55,6 +63,7 @@ private:
     Gtk::Button m_button{"Start engine"};
     Gtk::ToggleButton m_plot_button{"Evaluation"};
     Gtk::Button m_settings_button{"Settings"};
+    PvLinesView m_pv_lines;
 
     sigc::connection m_color_connection;
     sigc::connection m_plot_connection;

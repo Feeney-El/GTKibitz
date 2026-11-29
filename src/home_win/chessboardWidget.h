@@ -16,11 +16,13 @@
 
 #include "position_command.h"
 
-// One best-move arrow on the board. Each running Analyze engine contributes its own, painted in
-// that engine's colour so several suggestions can be compared at a glance.
+// One suggestion arrow on the board. Each running Analyze engine contributes its best move
+// (rank 1, full thickness and opacity) and, when MultiPV > 1, thinner and more transparent arrows
+// for alternative lines, painted in that engine's colour.
 struct BoardArrow {
     std::string uci_move;
     std::string color; // "#RRGGBB"
+    int rank = 1;      // 1 = best move (full style); >= 2 = alternative line (thinner, more transparent)
 };
 
 class ChessboardWidget : public Gtk::DrawingArea {

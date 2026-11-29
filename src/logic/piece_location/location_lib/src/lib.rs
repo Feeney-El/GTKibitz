@@ -242,7 +242,6 @@ pub extern "C" fn play_move_and_get_fen(
     // 5. Convert the new position back to a FEN string
     let next_setup = next_pos.to_setup(EnPassantMode::Legal);
     let next_fen_str = Fen::try_from_setup(next_setup).unwrap_or_else(LossyFenError::ignore).to_string();
-    println!("{}", next_fen_str);
     // 6. Write the resulting FEN to the output buffer
     let c_str = match CString::new(next_fen_str) {
         Ok(s) => s,

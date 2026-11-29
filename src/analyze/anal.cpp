@@ -11,16 +11,69 @@
 #include <gtk/gtk.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <iomanip>
+#include <set>
 #include <sstream>
 
 namespace {
 
 constexpr int kMateCp = 1000;
+constexpr size_t kMaxPvMoves = 12;
 
 // Evaluation's Configured command fallback fills `{depth}` with the same depth used by Play.
 constexpr int kWalkDepth = 15;
+
+bool iequals(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool looks_like_uci_move(const std::string& token) {
+    if (token.size() != 4 && token.size() != 5) return false;
+    if (token[0] < 'a' || token[0] > 'h' || token[1] < '1' || token[1] > '8') return false;
+    if (token[2] < 'a' || token[2] > 'h' || token[3] < '1' || token[3] > '8') return false;
+    if (token.size() == 5) {
+        const char p = static_cast<char>(std::tolower(static_cast<unsigned char>(token[4])));
+        if (p != 'q' && p != 'r' && p != 'b' && p != 'n') return false;
+    }
+    return true;
+}
+
+void resolve_pv_moves(const std::string& base_fen, const std::vector<std::string>& pv_uci,
+                      std::vector<PvMove>& out_moves, bool& truncated) {
+    out_moves.clear();
+    truncated = pv_uci.size() > kMaxPvMoves;
+    if (pv_uci.empty()) return;
+
+    std::string cur_fen = base_fen;
+    std::istringstream fen_in(cur_fen);
+    std::string board, side, castling, ep;
+    int halfmove = 0, fullmove = 1;
+    fen_in >> board >> side >> castling >> ep >> halfmove >> fullmove;
+    bool white = (side != "b");
+
+    const size_t limit = std::min(pv_uci.size(), kMaxPvMoves);
+    out_moves.reserve(limit);
+    for (size_t i = 0; i < limit; ++i) {
+        const std::string& uci = pv_uci[i];
+        char san_buf[64] = {0};
+        if (san_from_fen_and_uci(cur_fen.c_str(), uci.c_str(), san_buf, sizeof san_buf) != 0) break;
+        char next_fen_buf[256] = {0};
+        if (play_move_and_get_fen(cur_fen.c_str(), uci.c_str(), next_fen_buf, sizeof next_fen_buf) != 0) break;
+        out_moves.push_back(PvMove{uci, san_buf, next_fen_buf, fullmove, white});
+        cur_fen = next_fen_buf;
+        if (!white) ++fullmove;
+        white = !white;
+    }
+}
 
 std::string trimmed(const Glib::ustring& text) {
     std::string s = text.raw();
@@ -57,12 +110,26 @@ bool parse_info_line(const std::string& line, const std::string& fen, EvalResult
     result.ok = false;
     result.mate = false;
     result.mate_moves = 0;
+    result.multipv = 1;
+    result.is_bound = false;
     result.best_move.clear();
+    result.pv_uci.clear();
     while (in >> token) {
         if (token == "depth") {
             has_depth = static_cast<bool>(in >> result.depth);
+        } else if (token == "multipv") {
+            int idx = 1;
+            if (in >> idx && idx >= 1) result.multipv = idx;
         } else if (token == "pv") {
-            in >> result.best_move;
+            std::string mv;
+            while (in >> mv) {
+                if (looks_like_uci_move(mv)) {
+                    result.pv_uci.push_back(mv);
+                } else {
+                    break;
+                }
+            }
+            if (!result.pv_uci.empty()) result.best_move = result.pv_uci.front();
         } else if (token == "score") {
             std::string kind;
             int value = 0;
@@ -77,6 +144,10 @@ bool parse_info_line(const std::string& line, const std::string& fen, EvalResult
                 result.ok = true;
             }
             has_score = true;
+        } else if (token == "lowerbound" || token == "upperbound") {
+            result.is_bound = true;
+        } else if (token == "string") {
+            break;
         }
     }
     if (!has_depth || !has_score) return false;
@@ -285,7 +356,7 @@ AnalyzeTab::AnalyzeTab() {
     // Per-engine search settings dialog.
     // -------------------------------------------------------------
     m_settings_window.set_title("Engine analysis settings");
-    m_settings_window.set_default_size(460, 170);
+    m_settings_window.set_default_size(460, 210);
     m_settings_window.set_resizable(false);
     m_settings_window.set_modal(true);
     m_settings_window.set_hide_on_close(true);
@@ -304,6 +375,16 @@ AnalyzeTab::AnalyzeTab() {
     m_live_limit_row.append(m_live_limit_label);
     m_live_limit_row.append(m_live_limit_mode);
     m_live_limit_row.append(m_live_limit_value);
+
+    m_multipv_label.set_xalign(0.0);
+    m_multipv_label.set_hexpand(true);
+    m_multipv_value.set_range(1, 10);
+    m_multipv_value.set_increments(1, 1);
+    m_multipv_value.set_digits(0);
+    m_multipv_value.set_numeric(true);
+    m_multipv_value.set_tooltip_text("Number of analysis lines (MultiPV) shown while this engine runs");
+    m_multipv_row.append(m_multipv_label);
+    m_multipv_row.append(m_multipv_value);
 
     m_evaluation_limit_label.set_xalign(0.0);
     m_evaluation_limit_label.set_hexpand(true);
@@ -326,6 +407,7 @@ AnalyzeTab::AnalyzeTab() {
     m_settings_buttons.append(m_settings_save);
     m_settings_body.append(m_settings_engine_label);
     m_settings_body.append(m_live_limit_row);
+    m_settings_body.append(m_multipv_row);
     m_settings_body.append(m_evaluation_limit_row);
     m_settings_body.append(m_settings_error);
     m_settings_body.append(m_settings_buttons);
@@ -406,7 +488,10 @@ AnalyzeTab::AnalyzeTab() {
 }
 
 AnalyzeTab::~AnalyzeTab() {
-    for (auto& run : m_runs) stop_run(*run);
+    for (auto& run : m_runs) {
+        stop_run(*run);
+        if (run->card) run->card->detach_popovers();
+    }
 }
 
 EngineRun* AnalyzeTab::find_run(const std::string& name) {
@@ -445,6 +530,7 @@ void AnalyzeTab::refresh_engine_cards() {
             m_settings_run = nullptr;
         }
         stop_run(run);
+        if (run.card) run.card->detach_popovers();
         m_engine_list.remove(*run.card);
         m_runs.erase(m_runs.begin() + i);
     }
@@ -457,6 +543,7 @@ void AnalyzeTab::refresh_engine_cards() {
             fresh->entry = engine;
             fresh->color = engine.color;
             fresh->card = Gtk::make_managed<EngineCard>(engine.name, engine.color);
+            fresh->card->set_board_flipped(m_board_analyze.is_flipped());
             fresh->card->signal_toggle_requested().connect(
                 sigc::mem_fun(*this, &AnalyzeTab::on_engine_toggled));
             fresh->card->signal_color_changed().connect(
@@ -465,6 +552,8 @@ void AnalyzeTab::refresh_engine_cards() {
                 sigc::mem_fun(*this, &AnalyzeTab::on_engine_plot_toggled));
             fresh->card->signal_settings_requested().connect(
                 sigc::mem_fun(*this, &AnalyzeTab::on_engine_settings_requested));
+            fresh->card->signal_pv_move_clicked().connect(
+                sigc::mem_fun(*this, &AnalyzeTab::on_pv_move_clicked));
             m_engine_list.append(*fresh->card);
             m_runs.push_back(std::move(fresh));
         } else {
@@ -492,6 +581,7 @@ void AnalyzeTab::on_engine_settings_requested(const std::string& name) {
     m_settings_engine_label.set_text("Settings for " + run->name);
     m_live_limit_mode.set_active(live_limit_index(run->entry.live_limit.mode));
     m_live_limit_value.set_value(std::max(1, run->entry.live_limit.value));
+    m_multipv_value.set_value(std::clamp(run->entry.multipv, 1, 10));
     m_evaluation_limit_mode.set_active(evaluation_limit_index(run->entry.evaluation_limit.mode));
     m_evaluation_limit_value.set_value(std::max(1, run->entry.evaluation_limit.value));
     m_settings_error.set_text("");
@@ -517,11 +607,16 @@ void AnalyzeTab::on_settings_saved() {
         m_settings_window.hide();
         return;
     }
+    m_live_limit_value.update();
+    m_multipv_value.update();
+    m_evaluation_limit_value.update();
+
     const SearchLimit live{live_limit_mode(m_live_limit_mode.get_active_row_number()),
                            m_live_limit_value.get_value_as_int()};
     const SearchLimit evaluation{evaluation_limit_mode(m_evaluation_limit_mode.get_active_row_number()),
                                  m_evaluation_limit_value.get_value_as_int()};
-    if (!AppConfig::instance().set_engine_analysis_limits(m_settings_run->name, live, evaluation)) {
+    const int multipv = m_multipv_value.get_value_as_int();
+    if (!AppConfig::instance().set_engine_analysis_limits(m_settings_run->name, live, evaluation, multipv)) {
         const std::string detail = AppConfig::instance().error();
         m_settings_error.set_text(detail.empty() ? "Could not save these settings." : detail);
         return;
@@ -531,6 +626,7 @@ void AnalyzeTab::on_settings_saved() {
     const bool was_walking = run->walk_total > 0;
     run->entry.live_limit = live;
     run->entry.evaluation_limit = evaluation;
+    run->entry.multipv = multipv;
     m_settings_run = nullptr;
     m_settings_window.hide();
 
@@ -571,8 +667,15 @@ void AnalyzeTab::on_engine_colors_changed() {
 void AnalyzeTab::refresh_arrows() {
     std::vector<BoardArrow> arrows;
     for (const auto& run : m_runs) {
-        if (run->engine && !run->best_move.empty()) {
-            arrows.push_back({run->best_move, run->color});
+        if (!run->engine) continue;
+        if (!run->pv_lines.empty()) {
+            for (const auto& [mpv, line] : run->pv_lines) {
+                if (!line.moves.empty()) {
+                    arrows.push_back({line.moves.front().uci, run->color, mpv});
+                }
+            }
+        } else if (!run->best_move.empty()) {
+            arrows.push_back({run->best_move, run->color, 1});
         }
     }
     m_board_analyze.set_arrows(arrows);
@@ -637,6 +740,7 @@ EvalRequest AnalyzeTab::live_request(const EngineRun& run) const {
     request.ply = m_ply;
     request.position_cmd = build_position_command(m_tree.root_fen(), m_tree.path_uci(m_current));
     request.go_cmd = go_command(run.entry.live_limit);
+    request.multipv = std::max(1, run.entry.multipv);
     return request;
 }
 
@@ -688,8 +792,9 @@ void AnalyzeTab::start_walk(EngineRun& run) {
         }
         run.walk_total = total;
         run.walk_done = 0;
-        // The walk takes the engine over: a live arrow from an earlier search no longer applies.
+        // The walk takes the engine over: a live arrow and PV lines from an earlier search no longer apply.
         run.best_move.clear();
+        run.pv_lines.clear();
         // Whatever the engine was searching is dead work now.
         if (run.searching) {
             run.cut_short = true;
@@ -697,6 +802,7 @@ void AnalyzeTab::start_walk(EngineRun& run) {
         }
     }
     run.cv.notify_all();
+    run.card->clear_pv_lines();
     run.card->set_status("Analysing 0/" + std::to_string(total) + " positions");
     refresh_arrows();
     rebuild_plot();
@@ -718,6 +824,8 @@ void AnalyzeTab::start_run(EngineRun& run, bool queue_live) {
     run.has_score = false;
     run.depth = 0;
     run.best_move.clear();
+    run.pv_lines.clear();
+    run.card->clear_pv_lines();
     {
         std::lock_guard<std::mutex> lock(run.mutex);
         run.stop = false;
@@ -765,6 +873,8 @@ void AnalyzeTab::stop_run(EngineRun& run) {
     run.has_score = false;
     run.depth = 0;
     run.best_move.clear();
+    run.pv_lines.clear();
+    run.card->clear_pv_lines();
 
     run.card->set_running(false);
     run.card->set_status("Engine off");
@@ -774,6 +884,10 @@ void AnalyzeTab::stop_run(EngineRun& run) {
 
 void AnalyzeTab::on_flip_clicked() {
     m_board_analyze.flip_board();
+    const bool flipped = m_board_analyze.is_flipped();
+    for (auto& run : m_runs) {
+        if (run->card) run->card->set_board_flipped(flipped);
+    }
 }
 
 // Every engine is stopped and its process quit, so the reset does not leave a search running on a
@@ -903,6 +1017,22 @@ void AnalyzeTab::on_move_selected(MoveNode* node) {
     request_evaluation_all();
 }
 
+void AnalyzeTab::on_pv_move_clicked(const PvLine& line, size_t move_index) {
+    if (!m_current) return;
+    if (line.base_fen != m_current->fen || line.base_ply != m_ply) return;
+    if (move_index >= line.moves.size()) return;
+
+    MoveNode* node = m_current;
+    for (size_t i = 0; i <= move_index; ++i) {
+        const PvMove& mv = line.moves[i];
+        node = m_tree.add(node, mv.uci, mv.san, mv.fen_after);
+    }
+    if (node != m_current) {
+        on_move_selected(node);
+        Glib::signal_idle().connect_once(sigc::mem_fun(m_moves_view, &MoveListView::scroll_to_current));
+    }
+}
+
 // The move list's right-click menu reports a move; the clipboard, the tree, the engines and the
 // status line are all this tab's.
 void AnalyzeTab::on_copy_pgn(MoveNode* node) {
@@ -1009,11 +1139,14 @@ void AnalyzeTab::request_evaluation_all() {
     }
 
     for (EngineRun* run : running) {
+        bool cleared_live = false;
         {
             std::lock_guard<std::mutex> lock(run->mutex);
             // A walk owns its engine until it ends; it is short, and the new position waits for it.
             if (run->walk_total > 0) continue;
             run->best_move.clear();
+            run->pv_lines.clear();
+            cleared_live = true;
             run->queue.clear();
             run->queue.push_back(live_request(*run));
             if (run->searching) {
@@ -1021,6 +1154,7 @@ void AnalyzeTab::request_evaluation_all() {
                 chess_engine_send(run->engine, "stop");
             }
         }
+        if (cleared_live) run->card->clear_pv_lines();
         run->cv.notify_all();
     }
     // Old arrows point to moves from the previous position; hide them until the engines answer.
@@ -1069,7 +1203,15 @@ void AnalyzeTab::eval_worker(EngineRun& run) {
     auto declared = [&probe](const std::string& option) {
         return std::find(probe.options.begin(), probe.options.end(), option) != probe.options.end();
     };
+    std::string multipv_option;
+    for (const auto& opt : probe.options) {
+        if (iequals(opt, "MultiPV")) {
+            multipv_option = opt;
+            break;
+        }
+    }
     for (const auto& [name, value] : run.entry.options) {
+        if (!multipv_option.empty() && iequals(name, "MultiPV")) continue;
         if (declared(name)) {
             chess_engine_send(run.engine, ("setoption name " + name + " value " + value).c_str());
         }
@@ -1078,6 +1220,7 @@ void AnalyzeTab::eval_worker(EngineRun& run) {
     chess_engine_send(run.engine, "isready");
     chess_engine_free_string(chess_engine_read_until(run.engine, "readyok"));
 
+    int applied_multipv = -1;
     for (;;) {
         EvalRequest request;
         {
@@ -1086,6 +1229,23 @@ void AnalyzeTab::eval_worker(EngineRun& run) {
             if (run.stop) return;
             request = std::move(run.queue.front());
             run.queue.pop_front();
+        }
+
+        if (!multipv_option.empty() && applied_multipv != request.multipv) {
+            chess_engine_send(run.engine,
+                              ("setoption name " + multipv_option + " value " +
+                               std::to_string(request.multipv)).c_str());
+            chess_engine_send(run.engine, "isready");
+            if (char* ready = chess_engine_read_until(run.engine, "readyok")) {
+                chess_engine_free_string(ready);
+            }
+            applied_multipv = request.multipv;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(run.mutex);
+            if (run.stop) return;
+            if (!request.walk && !run.queue.empty()) continue;
             run.searching = true;
             run.cut_short = false;
             chess_engine_send(run.engine, request.position_cmd.c_str());
@@ -1106,6 +1266,7 @@ void AnalyzeTab::eval_worker(EngineRun& run) {
 void AnalyzeTab::stream_search(EngineRun& run, const EvalRequest& request) {
     bool posted = false;   // live: a scored line has already reached the GUI
     bool has_line = false; // walk: the last scored line is waiting for the bestmove
+    std::set<int> posted_exact_multipvs;
     EvalResult last_line;
 
     for (;;) {
@@ -1142,12 +1303,20 @@ void AnalyzeTab::stream_search(EngineRun& run, const EvalRequest& request) {
         if (!parse_info_line(line, request.fen, result)) continue;
 
         if (request.walk) {
+            if (result.multipv != 1) continue;
+            if (result.is_bound && has_line) continue;
             last_line = result;
             has_line = true;
             continue;
         }
 
+        if (result.multipv > request.multipv) continue;
+        if (result.is_bound && posted_exact_multipvs.count(result.multipv) > 0) continue;
+
+        resolve_pv_moves(request.fen, result.pv_uci, result.pv_moves, result.pv_truncated);
+
         posted = true;
+        if (!result.is_bound) posted_exact_multipvs.insert(result.multipv);
         {
             std::lock_guard<std::mutex> lock(run.mutex);
             run.results.push_back(result);
@@ -1174,6 +1343,8 @@ void AnalyzeTab::on_evaluation_finished() {
         // The engine was stopped while results were queued.
         if (!run.engine) continue;
 
+        bool pv_changed = false;
+
         for (const EvalResult& result : results) {
             const bool on_board = result.fen == m_board_analyze.get_fen() && result.ply == m_ply;
             // A walk's result belongs to a position the board may have left, so it never goes stale: it
@@ -1192,12 +1363,32 @@ void AnalyzeTab::on_evaluation_finished() {
                 continue;
             }
 
-            // The curve: the last score per ply, kept whether or not this engine is plotted.
-            run.eval_by_ply[result.ply] = PlyScore{result.white_centipawns, result.mate, result.mate_moves};
-            if (run.plotted) plot_changed = true;
+            if (result.multipv == 1) {
+                // The curve: the last score per ply, kept whether or not this engine is plotted.
+                run.eval_by_ply[result.ply] = PlyScore{result.white_centipawns, result.mate, result.mate_moves};
+                if (run.plotted) plot_changed = true;
+            }
 
-            // The bar, the arrow and the status line follow the position on the board only.
+            // The bar, the arrows, the PV lines and the status line follow the position on the board only.
             if (!on_board) continue;
+
+            if (!result.walk && !result.pv_moves.empty() &&
+                result.multipv >= 1 && result.multipv <= std::max(1, run.entry.multipv)) {
+                PvLine pv_line;
+                pv_line.multipv = result.multipv;
+                pv_line.depth = result.depth;
+                pv_line.white_centipawns = result.white_centipawns;
+                pv_line.mate = result.mate;
+                pv_line.mate_moves = result.mate_moves;
+                pv_line.base_fen = result.fen;
+                pv_line.base_ply = result.ply;
+                pv_line.moves = result.pv_moves;
+                pv_line.truncated = result.pv_truncated;
+                run.pv_lines[result.multipv] = std::move(pv_line);
+                pv_changed = true;
+            }
+
+            if (result.multipv != 1) continue;
 
             // A walk scores the board's position only for the curve; it never draws an arrow.
             if (!result.walk && !result.best_move.empty()) run.best_move = result.best_move;
@@ -1212,6 +1403,15 @@ void AnalyzeTab::on_evaluation_finished() {
                 primary = result;
                 have_primary = true;
             }
+        }
+
+        if (pv_changed) {
+            std::vector<PvLine> ordered;
+            ordered.reserve(run.pv_lines.size());
+            for (const auto& [mpv, line] : run.pv_lines) {
+                if (!line.moves.empty()) ordered.push_back(line);
+            }
+            run.card->set_pv_lines(ordered);
         }
     }
 

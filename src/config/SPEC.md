@@ -24,7 +24,7 @@ engine before it is saved (`src/engines/engine_probe.{h,cpp}`).
 ## Schema
 
 ```json
-{ "version": 1, "piece_set": "fresca", "engines": [ { "name": "...", "path": "...", "options": { "Name": "value" }, "go": "go depth {depth}", "color": "#1A73E8", "analyze_live": { "mode": "unlimited", "value": 0 }, "analyze_evaluation": { "mode": "engine-default", "value": 0 } } ] }
+{ "version": 1, "piece_set": "fresca", "engines": [ { "name": "...", "path": "...", "options": { "Name": "value" }, "go": "go depth {depth}", "color": "#1A73E8", "analyze_live": { "mode": "unlimited", "value": 0 }, "analyze_evaluation": { "mode": "engine-default", "value": 0 }, "analyze_multipv": 1 } ] }
 ```
 
 - `name` is the identity an engine is known by in the app; it is unique.
@@ -37,6 +37,7 @@ engine before it is saved (`src/engines/engine_probe.{h,cpp}`).
   Evaluation defaults to `engine-default` (the existing configured `go` command), preserving behavior for older configs.
   Explicit limits build standard UCI `go depth`, `go nodes`, or `go movetime` commands without changing
   the Play `go` command.
+- `analyze_multipv` is an optional integer (1–10, default 1) selecting how many principal variation lines (`MultiPV`) Analyze requests during live analysis for that engine.
 - `color` is the `#RRGGBB` colour of that engine's best-move arrow in Analyze. It is filled from a
   palette when missing and written back when the user picks a new one.
 - `piece_set` is the folder under `static/piece` the boards draw their pieces from — `fresca` when the

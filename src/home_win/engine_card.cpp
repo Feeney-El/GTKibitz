@@ -53,6 +53,7 @@ EngineCard::EngineCard(const std::string& engine_name, const std::string& color_
     m_body.append(m_color_row);
     m_body.append(m_status);
     m_body.append(m_buttons);
+    m_body.append(m_pv_lines);
 }
 
 EngineCard::~EngineCard() {
@@ -72,8 +73,28 @@ void EngineCard::set_color(const std::string& color_hex) {
 
 void EngineCard::set_running(bool running) {
     m_button.set_label(running ? "Stop engine" : "Start engine");
-    if (running) start_activity_animation();
-    else stop_activity_animation();
+    if (running) {
+        start_activity_animation();
+    } else {
+        stop_activity_animation();
+        m_pv_lines.clear();
+    }
+}
+
+void EngineCard::set_pv_lines(const std::vector<PvLine>& lines) {
+    m_pv_lines.set_lines(lines);
+}
+
+void EngineCard::clear_pv_lines() {
+    m_pv_lines.clear();
+}
+
+void EngineCard::set_board_flipped(bool flipped) {
+    m_pv_lines.set_board_flipped(flipped);
+}
+
+void EngineCard::detach_popovers() {
+    m_pv_lines.detach_preview();
 }
 
 void EngineCard::set_status(const std::string& text) {

@@ -25,6 +25,7 @@ struct EngineEntry {
     std::string color;
     SearchLimit live_limit{SearchLimitMode::Unlimited, 0};
     SearchLimit evaluation_limit{SearchLimitMode::EngineDefault, 0};
+    int multipv = 1;
 
     // The engine's search command, with `{depth}` filled in. One rule for the `go` template, used
     // by the Play tab (the side's Depth) and by the Analyze tab's whole-game walk.
@@ -57,9 +58,9 @@ public:
     // Changes one engine's arrow colour, writes config.json and notifies the tabs. The colour
     // is stored as a "#RRGGBB" string; invalid values are rejected.
     bool set_engine_color(const std::string& name, const std::string& color);
-    // Saves Analyze-specific limits without changing the existing Play `go` command.
+    // Saves Analyze-specific limits and MultiPV line count without changing the existing Play `go` command.
     bool set_engine_analysis_limits(const std::string& name, const SearchLimit& live,
-                                    const SearchLimit& evaluation);
+                                    const SearchLimit& evaluation, int multipv = 1);
 
     const std::string& path() const { return m_path; }
     const std::string& error() const { return m_error; }

@@ -1163,9 +1163,17 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
         }
     }
 
-    // 7. Best-move arrows, drawn over the pieces from the origin square to the destination. Each
-    //    running Analyze engine contributes one in its own colour so they can be compared.
-    for (const auto& arrow : m_arrows) {
+    // 7. Suggestion arrows, drawn over the pieces from the origin square to the destination.
+    //    Secondary lines (rank >= 2) are drawn first — thinner and more transparent — so each
+    //    engine's best-move arrow (rank 1, full style) always stays clear on top.
+    std::vector<const BoardArrow*> ordered_arrows;
+    ordered_arrows.reserve(m_arrows.size());
+    for (const auto& arrow : m_arrows) ordered_arrows.push_back(&arrow);
+    std::stable_sort(ordered_arrows.begin(), ordered_arrows.end(),
+                     [](const BoardArrow* a, const BoardArrow* b) { return a->rank > b->rank; });
+
+    for (const BoardArrow* arrow_ptr : ordered_arrows) {
+        const BoardArrow& arrow = *arrow_ptr;
         const std::string& uci = arrow.uci_move;
         if (uci.length() < 4) continue;
         auto [fr, fc] = algebraic_to_logical(uci.substr(0, 2));
@@ -1173,6 +1181,13 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
         const bool on_board = fr >= 0 && fr < 8 && fc >= 0 && fc < 8 && tr >= 0 && tr < 8 && tc >= 0 && tc < 8;
         if (!on_board || (fr == tr && fc == tc)) continue;
         {
+            const bool primary = arrow.rank <= 1;
+            const double alpha = primary ? 0.8 : std::max(0.25, 0.48 - 0.06 * (arrow.rank - 1));
+            const double shaft_w = primary ? sq_w * 0.14 : sq_w * 0.08;
+            const double head_len = primary ? sq_w * 0.35 : sq_w * 0.25;
+            const double half_w = primary ? sq_w * 0.22 : sq_w * 0.15;
+            const double prom_alpha = primary ? 0.45 : 0.24;
+
             auto [fvr, fvc] = visual_to_logical(fr, fc);
             auto [tvr, tvc] = visual_to_logical(tr, tc);
             const double x0 = (fvc + 0.5) * sq_w;
@@ -1185,9 +1200,8 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
 
             const double tip_x = x1 - ux * sq_w * 0.3;
             const double tip_y = y1 - uy * sq_w * 0.3;
-            const double base_x = tip_x - ux * sq_w * 0.35;
-            const double base_y = tip_y - uy * sq_w * 0.35;
-            const double half_w = sq_w * 0.22;
+            const double base_x = tip_x - ux * head_len;
+            const double base_y = tip_y - uy * head_len;
 
             // A promotion shows the piece it promotes to, semi-transparent on the promotion square,
             // so the arrow's choice of piece (queen, rook, bishop or knight) is visible.
@@ -1204,15 +1218,15 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
                     cr->translate(tvc * sq_w, tvr * sq_h);
                     cr->scale(sq_w / surface->get_width(), sq_h / surface->get_height());
                     cr->set_source(surface, 0, 0);
-                    cr->paint_with_alpha(0.45);
+                    cr->paint_with_alpha(prom_alpha);
                     cr->restore();
                 }
             }
 
             const Gdk::RGBA colour = rgba_from_hex(arrow.color, Gdk::RGBA("#1A73E8"));
             cr->save();
-            cr->set_source_rgba(colour.get_red(), colour.get_green(), colour.get_blue(), 0.8);
-            cr->set_line_width(sq_w * 0.14);
+            cr->set_source_rgba(colour.get_red(), colour.get_green(), colour.get_blue(), alpha);
+            cr->set_line_width(shaft_w);
             cr->move_to(x0, y0);
             cr->line_to(base_x, base_y);
             cr->stroke();

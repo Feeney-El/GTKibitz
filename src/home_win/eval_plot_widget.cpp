@@ -42,7 +42,6 @@ EvalPlotWidget::EvalPlotWidget() {
     // The chart is a board control too: once it has focus, Left/Right step through the game like
     // the move list. It is not a text view, so it needs focusability explicitly.
     set_focusable(true);
-    set_tooltip_text("Click a scored ply to show it · ←/→ steps through the game");
     set_draw_func(sigc::mem_fun(*this, &EvalPlotWidget::on_draw));
 
     auto motion = Gtk::EventControllerMotion::create();

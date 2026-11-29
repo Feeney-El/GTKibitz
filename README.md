@@ -3,7 +3,7 @@
 A desktop chess app for playing and analysing games, built with **GTK 4 / gtkmm** and a **Rust**
 chess-rules library over FFI, driving any **UCI engine** as an opponent or as an analyst.
 
-<img src="docs/images/analyze-tab.png" alt="The Analyze tab: board with evaluation bar and best-move arrow, PGN and move list, engine cards, and the evaluation plot">
+<img src="docs/images/Screenshot.png" alt="The Analyze tab: board with evaluation bar and best-move arrow, PGN and move list, engine cards, and the evaluation plot">
 
 
 

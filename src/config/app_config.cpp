@@ -16,6 +16,8 @@
 
 namespace {
 constexpr int kConfigVersion = 1;
+constexpr int kMinMultiPv = 1;
+constexpr int kMaxMultiPv = 10;
 namespace fs = std::filesystem;
 using json = nlohmann::json;
 
@@ -167,6 +169,12 @@ bool AppConfig::load() {
             if (item.contains("analyze_evaluation")) {
                 entry.evaluation_limit = limit_from_json(item["analyze_evaluation"], entry.evaluation_limit, false);
             }
+            if (item.contains("analyze_multipv") && item["analyze_multipv"].is_number_integer()) {
+                const auto mpv = item["analyze_multipv"].get<long long>();
+                if (mpv >= kMinMultiPv && mpv <= kMaxMultiPv) {
+                    entry.multipv = static_cast<int>(mpv);
+                }
+            }
             m_engines.push_back(entry);
         }
 
@@ -195,7 +203,8 @@ bool AppConfig::save() {
     for (const auto& entry : m_engines) {
         json item = {{"name", entry.name}, {"path", entry.path}, {"go", entry.go}, {"color", entry.color},
                      {"analyze_live", limit_to_json(entry.live_limit)},
-                     {"analyze_evaluation", limit_to_json(entry.evaluation_limit)}};
+                     {"analyze_evaluation", limit_to_json(entry.evaluation_limit)},
+                     {"analyze_multipv", entry.multipv}};
         item["options"] = json::object();
         for (const auto& [key, value] : entry.options) item["options"][key] = value;
         engines.push_back(item);
@@ -268,17 +277,23 @@ bool AppConfig::set_engine_color(const std::string& name, const std::string& col
 }
 
 bool AppConfig::set_engine_analysis_limits(const std::string& name, const SearchLimit& live,
-                                          const SearchLimit& evaluation) {
-    if (!valid_limit(live, true) || !valid_limit(evaluation, false)) return false;
+                                          const SearchLimit& evaluation, int multipv) {
+    if (!valid_limit(live, true) || !valid_limit(evaluation, false) ||
+        multipv < kMinMultiPv || multipv > kMaxMultiPv) {
+        return false;
+    }
     for (auto& engine : m_engines) {
         if (engine.name != name) continue;
         const SearchLimit old_live = engine.live_limit;
         const SearchLimit old_evaluation = engine.evaluation_limit;
+        const int old_multipv = engine.multipv;
         engine.live_limit = live;
         engine.evaluation_limit = evaluation;
+        engine.multipv = multipv;
         if (save()) return true;
         engine.live_limit = old_live;
         engine.evaluation_limit = old_evaluation;
+        engine.multipv = old_multipv;
         return false;
     }
     return false;

@@ -94,7 +94,7 @@ MoveListView::MoveListView() {
 
 MoveListView::~MoveListView() {
     // Parented to the text view, so it goes before the members it lives beside.
-    m_menu.unparent();
+    if (m_menu.get_parent()) m_menu.unparent();
 }
 
 void MoveListView::add_menu_item(const Glib::ustring& label, sigc::signal<void(MoveNode*)>& signal) {
@@ -119,18 +119,17 @@ void MoveListView::open_move_menu(MoveNode* node, double x, double y) {
 
 void MoveListView::drop_text_view_controllers() {
     auto controllers = m_text.observe_controllers();
-    std::vector<Glib::RefPtr<Gtk::EventController>> theirs;
     for (guint i = 0; i < controllers->get_n_items(); ++i) {
         auto object = controllers->get_object(i);
         if (auto gesture = std::dynamic_pointer_cast<Gtk::Gesture>(object)) {
             const bool ours = gesture.get() == m_click.get() || gesture.get() == m_right_click.get();
-            if (!ours) theirs.push_back(gesture);
+            // Disable rather than remove: GtkTextView keeps internal pointers to its own
+            // gestures (e.g. drag_gesture) and checks them during gtk_text_view_dispose().
+            if (!ours) gesture->set_propagation_phase(Gtk::PropagationPhase::NONE);
         } else if (auto shortcuts = std::dynamic_pointer_cast<Gtk::ShortcutController>(object)) {
-            theirs.push_back(shortcuts);
+            shortcuts->set_propagation_phase(Gtk::PropagationPhase::NONE);
         }
     }
-    // Collected first: removing while iterating the live model would skip the next controller.
-    for (auto& controller : theirs) m_text.remove_controller(controller);
 }
 
 void MoveListView::show(MoveNode* root, const MoveNode* current) {

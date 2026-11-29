@@ -35,7 +35,12 @@ struct EvalResult {
     int depth = 0;
     bool mate = false;
     int mate_moves = 0;
+    int multipv = 1;
+    bool is_bound = false;
     std::string best_move;
+    std::vector<std::string> pv_uci;
+    std::vector<PvMove> pv_moves;
+    bool pv_truncated = false;
     // One ply of a whole-game walk, not the live search of the position on the board.
     bool walk = false;
     int walk_id = 0;
@@ -49,6 +54,7 @@ struct EvalRequest {
     // Full UCI position command (start FEN + UCI moves), snapshotted on the UI thread.
     std::string position_cmd;
     std::string go_cmd;
+    int multipv = 1;
     bool walk = false;
     int walk_id = 0;
 };
@@ -93,6 +99,8 @@ struct EngineRun {
     bool mate = false;
     int mate_moves = 0;
     std::string best_move;
+    // Live MultiPV lines for the current board position, keyed by 1-based multipv index.
+    std::map<int, PvLine> pv_lines;
 
     // The card's Evaluation toggle. The history it plots is the last score per ply, kept so a walk
     // can show its curve while it runs and so untoggling does not lose what was already scored.
@@ -137,6 +145,7 @@ protected:
     void refresh_engine_cards();
     void update_move_list();
     void on_move_selected(MoveNode* node);
+    void on_pv_move_clicked(const PvLine& line, size_t move_index);
     // The move list's right-click menu: copy the moves up to `node`, copy the position after it, or
     // drop `node` and every continuation below it. Each one reports on the PGN status line, which is
     // where the tab already says what an input did.
@@ -201,6 +210,9 @@ protected:
     Gtk::Label m_live_limit_label{"Live analysis"};
     Gtk::ComboBoxText m_live_limit_mode;
     Gtk::SpinButton m_live_limit_value;
+    Gtk::Box m_multipv_row{Gtk::Orientation::HORIZONTAL, 8};
+    Gtk::Label m_multipv_label{"Multiple lines"};
+    Gtk::SpinButton m_multipv_value;
     Gtk::Box m_evaluation_limit_row{Gtk::Orientation::HORIZONTAL, 8};
     Gtk::Label m_evaluation_limit_label{"Whole-game Evaluation"};
     Gtk::ComboBoxText m_evaluation_limit_mode;
