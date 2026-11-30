@@ -4,11 +4,24 @@
 #include <string>
 #include <vector>
 
+enum class UciOptionType { Check, Spin, Combo, Button, String };
+
+// One `option name ... type ...` declaration from an engine's `uci` reply.
+struct UciOption {
+    std::string name;
+    UciOptionType type = UciOptionType::String;
+    std::string default_value;
+    long long min_value = 0;
+    long long max_value = 0;
+    std::vector<std::string> vars;
+};
+
 // What an engine says about itself in its `uci` reply.
 struct EngineProbe {
     bool ok = false;
     std::string name;
     std::vector<std::string> options;
+    std::vector<UciOption> option_defs;
     std::string error;
 };
 

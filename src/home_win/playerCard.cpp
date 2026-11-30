@@ -5,7 +5,10 @@
 #include <gtkmm/cssprovider.h>
 #include <gtkmm/stylecontext.h>
 
+#include <algorithm>
 #include <array>
+#include <cctype>
+#include <sstream>
 
 namespace {
 
@@ -25,11 +28,44 @@ constexpr std::array<Preset, 4> k_presets{{
 
 constexpr int k_custom_preset = static_cast<int>(k_presets.size());
 
+constexpr guint kLimitDepth = 0;
+constexpr guint kLimitNodes = 1;
+constexpr guint kLimitTime = 2;
+constexpr guint kLimitEngineDefault = 3;
+
 Gtk::Label* make_field_label(const Glib::ustring& text) {
     auto* label = Gtk::make_managed<Gtk::Label>(text);
     label->add_css_class("field-label");
     label->set_xalign(0.0f);
     return label;
+}
+
+bool iequals(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_card_synced_option(const std::string& name) {
+    return iequals(name, "Threads") || iequals(name, "Hash") ||
+           iequals(name, "UCI_LimitStrength") || iequals(name, "UCI_Elo");
+}
+
+bool parse_positive_int(const std::string& text, int& out) {
+    try {
+        size_t pos = 0;
+        const long long v = std::stoll(text, &pos);
+        if (pos != text.size() || v <= 0 || v > 1000000000LL) return false;
+        out = static_cast<int>(v);
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 } // namespace
@@ -156,70 +192,109 @@ void PlayerCard::build_engine_page() {
     m_engine_choice.set_tooltip_text("Engine that plays this side, from Setup");
     m_engine_choice.property_selected().signal_changed().connect(
         [this]() { m_signal_engine_changed.emit(); });
+
+    m_uci_button.set_tooltip_text("Configure all UCI options declared by the selected engine");
+    m_uci_button.set_valign(Gtk::Align::CENTER);
+    m_uci_button.signal_clicked().connect(
+        [this]() { m_signal_uci_options_requested.emit(); });
+
     m_engine_choice_row.append(*make_field_label("Engine"));
     m_engine_choice_row.append(m_engine_choice);
+    m_engine_choice_row.append(m_uci_button);
     m_engine_page.append(m_engine_choice_row);
 
-    // Strength
-    m_elo_row.append(*make_field_label("Strength"));
-
-    m_elo.set_adjustment(Gtk::Adjustment::create(1100, 600, 3000, 50, 200, 0));
-    m_elo.set_draw_value(false);
-    m_elo.set_hexpand(true);
-    m_elo.set_valign(Gtk::Align::CENTER);
-    m_elo.signal_value_changed().connect([this]() {
+    // Strength (optional UCI_LimitStrength + UCI_Elo)
+    m_limit_strength.set_active(false);
+    m_limit_strength.set_valign(Gtk::Align::CENTER);
+    m_limit_strength.set_tooltip_text("Enable UCI_LimitStrength and cap the engine to the chosen Elo");
+    m_limit_strength.signal_toggled().connect([this]() {
+        m_elo.set_sensitive(m_limit_strength.get_active());
+        if (m_updating_controls) return;
+        erase_uci_override_ci("UCI_LimitStrength");
+        update_uci_button();
         update_summary();
         m_signal_search_settings_changed.emit();
     });
 
-    m_elo_label.set_text("Elo 1100");
-    m_elo_label.set_width_chars(9);
+    m_elo.set_adjustment(Gtk::Adjustment::create(1500, 600, 3200, 50, 200, 0));
+    m_elo.set_draw_value(false);
+    m_elo.set_hexpand(true);
+    m_elo.set_valign(Gtk::Align::CENTER);
+    m_elo.set_sensitive(false);
+    m_elo.signal_value_changed().connect([this]() {
+        if (m_updating_controls) return;
+        erase_uci_override_ci("UCI_Elo");
+        update_uci_button();
+        update_summary();
+        m_signal_search_settings_changed.emit();
+    });
+
+    m_elo_label.set_text("Full");
+    m_elo_label.set_width_chars(8);
     m_elo_label.set_xalign(1.0f);
 
+    m_elo_row.append(m_limit_strength);
     m_elo_row.append(m_elo);
     m_elo_row.append(m_elo_label);
 
-    // Search
-    m_depth.set_range(1, 30);
-    m_depth.set_value(15);
-    m_depth.set_increments(1, 5);
-    m_depth.set_numeric(true);
-    m_depth.set_tooltip_text("Search depth for engines that support it");
+    // Search limit (Depth / Nodes / Time (ms) / Engine default)
+    m_limit_modes = Gtk::StringList::create({"Depth", "Nodes", "Time (ms)", "Engine default"});
+    m_limit_mode.set_model(m_limit_modes);
+    m_limit_mode.set_selected(kLimitDepth);
+    m_limit_mode.set_tooltip_text("How each engine move is bounded: depth, node count, move time, or Setup's go command");
+    m_limit_mode.property_selected().signal_changed().connect([this]() { on_limit_mode_changed(); });
 
-    m_threads.set_range(1, 8);
+    m_limit_value.set_range(1, 99);
+    m_limit_value.set_value(m_depth_value);
+    m_limit_value.set_increments(1, 5);
+    m_limit_value.set_numeric(true);
+    m_limit_value.set_hexpand(true);
+    m_limit_value.set_tooltip_text("Limit value for the selected search limit mode");
+    m_limit_value.signal_value_changed().connect([this]() { on_limit_value_changed(); });
+
+    m_limit_row.set_valign(Gtk::Align::CENTER);
+    m_limit_row.append(*make_field_label("Limit"));
+    m_limit_row.append(m_limit_mode);
+    m_limit_row.append(m_limit_value);
+
+    // Resources (Threads & Hash)
+    m_threads.set_range(1, 128);
     m_threads.set_value(1);
+    m_threads.set_increments(1, 4);
     m_threads.set_numeric(true);
-    m_threads.set_tooltip_text("Search threads");
+    m_threads.set_tooltip_text("Search threads (UCI Threads option)");
 
-    m_hash.set_range(16, 2048);
+    m_hash.set_range(1, 32768);
     m_hash.set_value(128);
     m_hash.set_increments(16, 128);
     m_hash.set_numeric(true);
-    m_hash.set_tooltip_text("Transposition table size in MB");
+    m_hash.set_tooltip_text("Transposition table size in MB (UCI Hash option)");
 
-    m_search_row.append(*make_field_label("Depth"));
-    m_search_row.append(m_depth);
     m_search_row.append(*make_field_label("Threads"));
     m_search_row.append(m_threads);
     m_search_row.append(*make_field_label("Hash MB"));
     m_search_row.append(m_hash);
     m_search_row.set_valign(Gtk::Align::CENTER);
 
-    m_depth.signal_value_changed().connect([this]() {
-        update_summary();
-        m_signal_search_settings_changed.emit();
-    });
     m_threads.signal_value_changed().connect([this]() {
+        if (m_updating_controls) return;
+        erase_uci_override_ci("Threads");
+        update_uci_button();
         update_summary();
         m_signal_search_settings_changed.emit();
     });
     m_hash.signal_value_changed().connect([this]() {
+        if (m_updating_controls) return;
+        erase_uci_override_ci("Hash");
+        update_uci_button();
         update_summary();
         m_signal_search_settings_changed.emit();
     });
 
     m_engine_page.append(m_elo_row);
+    m_engine_page.append(m_limit_row);
     m_engine_page.append(m_search_row);
+    update_uci_button();
 }
 
 void PlayerCard::build_human_page() {
@@ -285,6 +360,145 @@ void PlayerCard::on_type_selected() {
     m_signal_type_changed.emit();
 }
 
+void PlayerCard::on_limit_mode_changed() {
+    const guint selected = m_limit_mode.get_selected();
+    const bool prev = m_updating_controls;
+    m_updating_controls = true;
+
+    if (selected == kLimitDepth) {
+        m_limit_value.set_sensitive(true);
+        m_limit_value.set_range(1, 99);
+        m_limit_value.set_increments(1, 5);
+        m_limit_value.set_value(m_depth_value);
+        m_limit_value.set_tooltip_text("Search depth in plies (go depth N)");
+    } else if (selected == kLimitNodes) {
+        m_limit_value.set_sensitive(true);
+        m_limit_value.set_range(1, 1000000000);
+        m_limit_value.set_increments(1000, 10000);
+        m_limit_value.set_value(m_nodes_value);
+        m_limit_value.set_tooltip_text("Maximum nodes to search per move (go nodes N)");
+    } else if (selected == kLimitTime) {
+        m_limit_value.set_sensitive(true);
+        m_limit_value.set_range(10, 3600000);
+        m_limit_value.set_increments(100, 1000);
+        m_limit_value.set_value(m_time_ms_value);
+        m_limit_value.set_tooltip_text("Move time in milliseconds (go movetime N)");
+    } else {
+        m_limit_value.set_sensitive(false);
+        m_limit_value.set_tooltip_text("Uses the engine's configured go command from Setup");
+    }
+
+    m_updating_controls = prev;
+    if (m_updating_controls) return;
+    update_summary();
+    m_signal_search_settings_changed.emit();
+}
+
+void PlayerCard::on_limit_value_changed() {
+    if (m_updating_controls) return;
+    const int val = m_limit_value.get_value_as_int();
+    const guint selected = m_limit_mode.get_selected();
+    if (selected == kLimitDepth) m_depth_value = val;
+    else if (selected == kLimitNodes) m_nodes_value = val;
+    else if (selected == kLimitTime) m_time_ms_value = val;
+    update_summary();
+    m_signal_search_settings_changed.emit();
+}
+
+void PlayerCard::apply_engine_default_limit(const std::string& go_template) {
+    const bool prev = m_updating_controls;
+    m_updating_controls = true;
+
+    std::istringstream iss(go_template);
+    std::string kw_go, kind, arg, extra;
+    int parsed = 0;
+    if (go_template.empty()) {
+        m_limit_mode.set_selected(kLimitDepth);
+    } else if ((iss >> kw_go >> kind >> arg) && kw_go == "go" && !(iss >> extra)) {
+        if (kind == "depth" && arg == "{depth}") {
+            m_limit_mode.set_selected(kLimitDepth);
+        } else if (kind == "depth" && parse_positive_int(arg, parsed)) {
+            m_depth_value = std::clamp(parsed, 1, 99);
+            m_limit_mode.set_selected(kLimitDepth);
+        } else if (kind == "nodes" && parse_positive_int(arg, parsed)) {
+            m_nodes_value = std::clamp(parsed, 1, 1000000000);
+            m_limit_mode.set_selected(kLimitNodes);
+        } else if (kind == "movetime" && parse_positive_int(arg, parsed)) {
+            m_time_ms_value = std::clamp(parsed, 10, 3600000);
+            m_limit_mode.set_selected(kLimitTime);
+        } else {
+            m_limit_mode.set_selected(kLimitEngineDefault);
+        }
+    } else {
+        m_limit_mode.set_selected(kLimitEngineDefault);
+    }
+
+    on_limit_mode_changed();
+    m_updating_controls = prev;
+    update_summary();
+}
+
+void PlayerCard::erase_uci_override_ci(const std::string& name) {
+    for (auto it = m_uci_overrides.begin(); it != m_uci_overrides.end();) {
+        if (iequals(it->first, name)) it = m_uci_overrides.erase(it);
+        else ++it;
+    }
+}
+
+void PlayerCard::update_uci_button() {
+    int extra_count = 0;
+    std::string tooltip = "Configure all UCI options declared by the selected engine";
+    for (const auto& [name, value] : m_uci_overrides) {
+        if (!is_card_synced_option(name)) ++extra_count;
+    }
+    if (extra_count > 0) {
+        m_uci_button.set_label("UCI (" + std::to_string(extra_count) + ")");
+        tooltip += "\nCustom overrides:";
+        for (const auto& [name, value] : m_uci_overrides) {
+            if (!is_card_synced_option(name)) {
+                tooltip += "\n  " + name + " = " + (value.empty() ? "<empty>" : value);
+            }
+        }
+    } else {
+        m_uci_button.set_label("UCI…");
+    }
+    m_uci_button.set_tooltip_text(tooltip);
+}
+
+void PlayerCard::set_uci_overrides(const std::map<std::string, std::string>& overrides) {
+    const bool prev = m_updating_controls;
+    m_updating_controls = true;
+
+    m_uci_overrides = overrides;
+    for (const auto& [name, value] : m_uci_overrides) {
+        if (iequals(name, "Threads")) {
+            int v = 0;
+            if (parse_positive_int(value, v)) m_threads.set_value(std::clamp(v, 1, 128));
+        } else if (iequals(name, "Hash")) {
+            int v = 0;
+            if (parse_positive_int(value, v)) m_hash.set_value(std::clamp(v, 1, 32768));
+        } else if (iequals(name, "UCI_LimitStrength")) {
+            const bool active = (value == "true");
+            m_limit_strength.set_active(active);
+            m_elo.set_sensitive(active);
+        } else if (iequals(name, "UCI_Elo")) {
+            int v = 0;
+            if (parse_positive_int(value, v)) m_elo.set_value(std::clamp(v, 600, 3200));
+        }
+    }
+
+    m_updating_controls = prev;
+    update_uci_button();
+    update_summary();
+    m_signal_search_settings_changed.emit();
+}
+
+void PlayerCard::clear_uci_overrides() {
+    if (m_uci_overrides.empty()) return;
+    m_uci_overrides.clear();
+    update_uci_button();
+}
+
 void PlayerCard::on_preset_selected(int index) {
     m_active_preset = index;
 
@@ -319,10 +533,27 @@ void PlayerCard::update_summary() {
                               std::to_string(increment_seconds());
 
     if (is_engine()) {
-        const std::string depth_text = "depth " + std::to_string(depth());
-        m_elo_label.set_text("Elo " + std::to_string(elo()));
-        m_summary.set_text(plain_name.empty() ? "Engine · " + depth_text
-                                              : plain_name + " · " + depth_text);
+        m_elo_label.set_text(limit_strength() ? ("Elo " + std::to_string(elo())) : "Full");
+        std::string limit_text;
+        const SearchLimit limit = search_limit();
+        switch (limit.mode) {
+        case SearchLimitMode::Depth:
+            limit_text = "depth " + std::to_string(limit.value);
+            break;
+        case SearchLimitMode::Nodes:
+            limit_text = std::to_string(limit.value) + " nodes";
+            break;
+        case SearchLimitMode::Time:
+            limit_text = std::to_string(limit.value) + " ms";
+            break;
+        case SearchLimitMode::EngineDefault:
+        case SearchLimitMode::Unlimited:
+        default:
+            limit_text = "default";
+            break;
+        }
+        m_summary.set_text(plain_name.empty() ? "Engine · " + limit_text
+                                              : plain_name + " · " + limit_text);
     } else {
         // The header stays informative: for a human the clock reads like a scoreboard.
         m_summary.set_text(plain_name.empty() ? clock : plain_name + " · " + clock);
@@ -331,8 +562,8 @@ void PlayerCard::update_summary() {
 
 void PlayerCard::set_locked(bool locked) {
     // The player type and time control are fixed once the clocks run. An engine's
-    // search settings stay editable: changing depth/threads/hash mid-game is useful,
-    // and ChessboardTab restarts a search that is already running when they change.
+    // search settings stay editable: changing depth/nodes/time/threads/hash/UCI options
+    // mid-game is useful, and ChessboardTab restarts a search that is already running.
     m_identity_row.set_sensitive(!locked);
     m_human_page.set_sensitive(!locked);
 }
@@ -345,12 +576,30 @@ std::string PlayerCard::player_name() const {
     return m_name.get_text().raw();
 }
 
+bool PlayerCard::limit_strength() const {
+    return m_limit_strength.get_active();
+}
+
 int PlayerCard::elo() const {
     return static_cast<int>(m_elo.get_value());
 }
 
 int PlayerCard::depth() const {
-    return m_depth.get_value_as_int();
+    return m_depth_value;
+}
+
+SearchLimit PlayerCard::search_limit() const {
+    const guint selected = m_limit_mode.get_selected();
+    if (selected == kLimitDepth) {
+        return SearchLimit{SearchLimitMode::Depth, m_limit_value.get_value_as_int()};
+    }
+    if (selected == kLimitNodes) {
+        return SearchLimit{SearchLimitMode::Nodes, m_limit_value.get_value_as_int()};
+    }
+    if (selected == kLimitTime) {
+        return SearchLimit{SearchLimitMode::Time, m_limit_value.get_value_as_int()};
+    }
+    return SearchLimit{SearchLimitMode::EngineDefault, m_depth_value};
 }
 
 int PlayerCard::threads() const {
@@ -379,6 +628,7 @@ void PlayerCard::set_engine_names(const std::vector<std::string>& names) {
         if (names[i] == keep) index = i;
     }
     if (!names.empty()) m_engine_choice.set_selected(index);
+    m_uci_button.set_sensitive(!names.empty());
 }
 
 std::string PlayerCard::selected_engine_name() const {
@@ -389,6 +639,10 @@ std::string PlayerCard::selected_engine_name() const {
 
 sigc::signal<void()> PlayerCard::signal_engine_changed() {
     return m_signal_engine_changed;
+}
+
+sigc::signal<void()> PlayerCard::signal_uci_options_requested() {
+    return m_signal_uci_options_requested;
 }
 
 sigc::signal<void()> PlayerCard::signal_search_settings_changed() {

@@ -2,6 +2,7 @@
 
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
+#include <gtkmm/checkbutton.h>
 #include <gtkmm/dropdown.h>
 #include <gtkmm/entry.h>
 #include <gtkmm/frame.h>
@@ -12,15 +13,19 @@
 #include <gtkmm/stringlist.h>
 #include <sigc++/sigc++.h>
 
+#include <map>
 #include <string>
 #include <vector>
+
+#include "src/config/app_config.h"
 
 // One player's setup panel. Both colours use this same widget, so the two sides of
 // the Play tab are identical by construction rather than by copying layout code.
 //
 // The type dropdown switches between two pages of a Gtk::Stack:
 //   Human  — name, time-control presets and their clock spinners
-//   Engine — strength (Elo), search depth, threads and hash
+//   Engine — engine choice + UCI options button, strength (UCI_LimitStrength / Elo),
+//            search limit (Depth / Nodes / Time / Engine default), threads and hash
 //
 // The Human page's time control is read by ChessboardTab, which runs the clocks. The
 // Engine page's values are held here only (see src/home_win/PLAY_TAB_SPEC.md).
@@ -43,13 +48,25 @@ public:
     std::string selected_engine_name() const;
     sigc::signal<void()> signal_engine_changed();
 
+    // Sets the limit mode/value to match an engine's configured `go` template (e.g. `go nodes 1`
+    // for Maia -> Nodes 1; `go depth {depth}` -> Depth) without triggering a search restart.
+    void apply_engine_default_limit(const std::string& go_template);
+
+    bool limit_strength() const;
     int elo() const;
     int depth() const;
+    SearchLimit search_limit() const;
     int threads() const;
     int hash_mb() const;
 
-    // Emitted when a value that affects the engine's search changes: depth, threads,
-    // hash or Elo. ChessboardTab uses it to restart a search that is already running.
+    // Per-side UCI option overrides configured via the UCI Options dialog.
+    const std::map<std::string, std::string>& uci_overrides() const { return m_uci_overrides; }
+    void set_uci_overrides(const std::map<std::string, std::string>& overrides);
+    void clear_uci_overrides();
+    sigc::signal<void()> signal_uci_options_requested();
+
+    // Emitted when a value that affects the engine's search changes: limit mode/value,
+    // threads, hash, Elo, or UCI option overrides.
     sigc::signal<void()> signal_search_settings_changed();
 
     // Human page
@@ -65,7 +82,11 @@ private:
     void build_engine_page();
     void build_human_page();
     void on_type_selected();
+    void on_limit_mode_changed();
+    void on_limit_value_changed();
     void on_preset_selected(int index);
+    void erase_uci_override_ci(const std::string& name);
+    void update_uci_button();
     void update_chip_styles();
     void update_summary();
 
@@ -73,6 +94,7 @@ private:
 
     Glib::ustring m_title;
     bool m_plays_white;
+    bool m_updating_controls = false;
 
     Gtk::Box m_root{Gtk::Orientation::VERTICAL, 0};
     Gtk::Box m_header{Gtk::Orientation::HORIZONTAL, 8};
@@ -93,14 +115,24 @@ private:
     Gtk::Box m_engine_choice_row{Gtk::Orientation::HORIZONTAL, 8};
     Gtk::DropDown m_engine_choice;
     Glib::RefPtr<Gtk::StringList> m_engine_names;
+    Gtk::Button m_uci_button{"UCI…"};
     sigc::signal<void()> m_signal_engine_changed;
+    sigc::signal<void()> m_signal_uci_options_requested;
     Gtk::Box m_elo_row{Gtk::Orientation::HORIZONTAL, 8};
-    Gtk::Label m_elo_label;
+    Gtk::CheckButton m_limit_strength{"Limit Elo"};
     Gtk::Scale m_elo{Gtk::Orientation::HORIZONTAL};
+    Gtk::Label m_elo_label;
+    Gtk::Box m_limit_row{Gtk::Orientation::HORIZONTAL, 6};
+    Gtk::DropDown m_limit_mode;
+    Glib::RefPtr<Gtk::StringList> m_limit_modes;
+    Gtk::SpinButton m_limit_value;
+    int m_depth_value = 15;
+    int m_nodes_value = 10000;
+    int m_time_ms_value = 1000;
     Gtk::Box m_search_row{Gtk::Orientation::HORIZONTAL, 6};
-    Gtk::SpinButton m_depth;
     Gtk::SpinButton m_threads;
     Gtk::SpinButton m_hash;
+    std::map<std::string, std::string> m_uci_overrides;
 
     // Human page
     Gtk::Box m_human_page{Gtk::Orientation::VERTICAL, 6};

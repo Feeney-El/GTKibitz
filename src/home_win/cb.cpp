@@ -2,6 +2,7 @@
 #include "src/engines/engine_probe.h"
 
 #include <algorithm>
+#include <cctype>
 #include <iostream>
 #include <sstream>
 #include <chrono>
@@ -12,6 +13,74 @@
 namespace {
 constexpr unsigned int kClockTickMs = 100;
 constexpr int64_t kLowTimeMs = 10000;
+
+bool iequals(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+const UciOption* find_declared_option(const std::vector<UciOption>& defs, const std::string& name) {
+    for (const auto& opt : defs) {
+        if (iequals(opt.name, name)) return &opt;
+    }
+    return nullptr;
+}
+
+std::string normalize_option_value(const UciOption& opt, const std::string& value) {
+    if (opt.type == UciOptionType::Check) {
+        return iequals(value, "true") ? "true" : "false";
+    }
+    if (opt.type == UciOptionType::Spin) {
+        try {
+            const long long v = std::stoll(value);
+            return std::to_string(std::clamp(v, opt.min_value, opt.max_value));
+        } catch (...) {
+            return opt.default_value;
+        }
+    }
+    return value;
+}
+
+std::map<std::string, std::string> build_desired_uci_options(const std::vector<UciOption>& defs,
+                                                             const PlaySettings& setup) {
+    std::map<std::string, std::string> desired;
+    auto apply = [&](const std::string& name, const std::string& value) {
+        const UciOption* opt = find_declared_option(defs, name);
+        if (!opt || opt->type == UciOptionType::Button) return;
+        desired[opt->name] = normalize_option_value(*opt, value);
+    };
+
+    for (const auto& [name, value] : setup.entry.options) apply(name, value);
+    apply("Threads", std::to_string(setup.threads));
+    apply("Hash", std::to_string(setup.hash_mb));
+    apply("UCI_LimitStrength", setup.limit_strength ? "true" : "false");
+    if (setup.limit_strength) {
+        apply("UCI_Elo", std::to_string(setup.elo));
+    }
+    for (const auto& [name, value] : setup.uci_options) apply(name, value);
+    return desired;
+}
+
+std::string build_play_go_command(const PlaySettings& setup) {
+    switch (setup.limit.mode) {
+    case SearchLimitMode::Depth:
+        return "go depth " + std::to_string(std::max(1, setup.limit.value));
+    case SearchLimitMode::Nodes:
+        return "go nodes " + std::to_string(std::max(1, setup.limit.value));
+    case SearchLimitMode::Time:
+        return "go movetime " + std::to_string(std::max(1, setup.limit.value));
+    case SearchLimitMode::EngineDefault:
+    case SearchLimitMode::Unlimited:
+    default:
+        return setup.entry.search_command(std::max(1, setup.depth));
+    }
+}
 
 // Clears the tab's busy flag however the search thread leaves, including early returns.
 struct BusyFlag {
@@ -165,6 +234,8 @@ ChessboardTab::ChessboardTab()
     m_black_card.signal_engine_changed().connect([this]() { on_engine_choice_changed(false); });
     m_white_card.signal_search_settings_changed().connect([this]() { on_engine_settings_changed(true); });
     m_black_card.signal_search_settings_changed().connect([this]() { on_engine_settings_changed(false); });
+    m_white_card.signal_uci_options_requested().connect([this]() { on_uci_options_requested(true); });
+    m_black_card.signal_uci_options_requested().connect([this]() { on_uci_options_requested(false); });
     AppConfig::instance().signal_engines_changed().connect(sigc::mem_fun(*this, &ChessboardTab::refresh_engine_choices));
     refresh_engine_choices();
     sync_player_types();
@@ -337,10 +408,31 @@ void ChessboardTab::refresh_engine_choices() {
     for (const auto& engine : AppConfig::instance().engines()) names.push_back(engine.name);
     m_white_card.set_engine_names(names);
     m_black_card.set_engine_names(names);
+    for (bool white : {true, false}) {
+        const int side = white ? 0 : 1;
+        const auto engine = selected_engine(white);
+        const std::string chosen = engine ? engine->name : "";
+        if (chosen != m_card_engine_name[side]) {
+            m_card_engine_name[side] = chosen;
+            PlayerCard& card = white ? m_white_card : m_black_card;
+            card.clear_uci_overrides();
+            m_side_pending_buttons[side].clear();
+            if (engine) card.apply_engine_default_limit(engine->go);
+        }
+    }
 }
 
 void ChessboardTab::on_engine_choice_changed(bool white) {
     const int side = white ? 0 : 1;
+    const auto engine = selected_engine(white);
+    const std::string chosen = engine ? engine->name : "";
+    if (chosen != m_card_engine_name[side]) {
+        m_card_engine_name[side] = chosen;
+        PlayerCard& card = white ? m_white_card : m_black_card;
+        card.clear_uci_overrides();
+        m_side_pending_buttons[side].clear();
+        if (engine) card.apply_engine_default_limit(engine->go);
+    }
 
     // If this side is already thinking, stop the search. Its bestmove is discarded by
     // the generation check, and the completion handler starts a fresh search with the
@@ -355,8 +447,38 @@ void ChessboardTab::on_engine_choice_changed(bool white) {
         return;
     }
 
-    const auto engine = selected_engine(white);
     if (!engine || engine->name != m_side_engine_name[side]) release_side_engine(side);
+}
+
+void ChessboardTab::on_uci_options_requested(bool white) {
+    const auto entry = selected_engine(white);
+    if (!entry) return;
+
+    PlayerCard& card = white ? m_white_card : m_black_card;
+    std::map<std::string, std::string> current_values = entry->options;
+    current_values["Threads"] = std::to_string(card.threads());
+    current_values["Hash"] = std::to_string(card.hash_mb());
+    current_values["UCI_LimitStrength"] = card.limit_strength() ? "true" : "false";
+    current_values["UCI_Elo"] = std::to_string(card.elo());
+    for (const auto& [name, value] : card.uci_overrides()) {
+        current_values[name] = value;
+    }
+
+    const int side = white ? 0 : 1;
+    auto* parent = dynamic_cast<Gtk::Window*>(get_root());
+    m_uci_dialog.open(
+        parent,
+        white ? "White" : "Black",
+        *entry,
+        current_values,
+        [this, white](const std::map<std::string, std::string>& overrides) {
+            PlayerCard& target = white ? m_white_card : m_black_card;
+            target.set_uci_overrides(overrides);
+        },
+        [this, side, white](const std::string& option_name) {
+            m_side_pending_buttons[side].push_back(option_name);
+            on_engine_settings_changed(white);
+        });
 }
 
 void ChessboardTab::on_engine_settings_changed(bool white) {
@@ -405,18 +527,57 @@ void ChessboardTab::release_side_engine(int side) {
         std::lock_guard<std::mutex> lock(m_side_engine_mutex);
         engine = m_side_engine[side].exchange(nullptr);
     }
+    m_side_engine_name[side].clear();
+    m_side_option_defs[side].clear();
+    m_side_applied_options[side].clear();
     if (!engine) return;
     // Bounded: quits the engine, and kills it if it does not leave promptly.
     chess_engine_terminate(engine);
     chess_engine_destroy(engine);
-    m_side_engine_name[side].clear();
 }
 
-// Returns the side's engine, launching it on first use. The uci reply says which of the options
-// this engine accepts, so an option it does not declare (Lc0 has no UCI_Elo) is never sent.
+// Returns the side's engine, launching it on first use. The uci reply says which options
+// this engine accepts, so undeclared options are never sent. When reusing an already-running
+// engine, any option whose value changed (or was reset to default) is sent live before `go`.
 ChessEngine* ChessboardTab::ensure_side_engine(int side, const PlaySettings& setup) {
     if (ChessEngine* current = m_side_engine[side].load();
         current && m_side_engine_name[side] == setup.entry.name) {
+        const auto desired = build_desired_uci_options(m_side_option_defs[side], setup);
+        bool sent_any = false;
+
+        for (const auto& [name, value] : desired) {
+            const auto it = m_side_applied_options[side].find(name);
+            if (it == m_side_applied_options[side].end() || it->second != value) {
+                chess_engine_send(current, ("setoption name " + name + " value " + value).c_str());
+                sent_any = true;
+            }
+        }
+        for (const auto& [name, prev_value] : m_side_applied_options[side]) {
+            if (desired.find(name) != desired.end()) continue;
+            if (const UciOption* opt = find_declared_option(m_side_option_defs[side], name);
+                opt && prev_value != opt->default_value) {
+                chess_engine_send(
+                    current, ("setoption name " + opt->name + " value " + opt->default_value).c_str());
+                sent_any = true;
+            }
+        }
+        for (const auto& btn : setup.pending_buttons) {
+            if (const UciOption* opt = find_declared_option(m_side_option_defs[side], btn);
+                opt && opt->type == UciOptionType::Button) {
+                chess_engine_send(current, ("setoption name " + opt->name).c_str());
+                sent_any = true;
+            }
+        }
+        if (sent_any) {
+            chess_engine_send(current, "isready");
+            char* ready = chess_engine_read_until(current, "readyok");
+            if (!ready) {
+                release_side_engine(side);
+                return nullptr;
+            }
+            chess_engine_free_string(ready);
+        }
+        m_side_applied_options[side] = desired;
         return current;
     }
     release_side_engine(side);
@@ -440,24 +601,27 @@ ChessEngine* ChessboardTab::ensure_side_engine(int side, const PlaySettings& set
         return nullptr;
     }
 
-    auto declared = [&probe](const std::string& option) {
-        return std::find(probe.options.begin(), probe.options.end(), option) != probe.options.end();
-    };
-    auto set_option = [&](const std::string& name, const std::string& value) {
-        if (declared(name)) {
-            chess_engine_send(engine, ("setoption name " + name + " value " + value).c_str());
+    m_side_option_defs[side] = probe.option_defs;
+    const auto desired = build_desired_uci_options(m_side_option_defs[side], setup);
+    for (const auto& [name, value] : desired) {
+        chess_engine_send(engine, ("setoption name " + name + " value " + value).c_str());
+    }
+    for (const auto& btn : setup.pending_buttons) {
+        if (const UciOption* opt = find_declared_option(m_side_option_defs[side], btn);
+            opt && opt->type == UciOptionType::Button) {
+            chess_engine_send(engine, ("setoption name " + opt->name).c_str());
         }
-    };
-    for (const auto& [name, value] : setup.entry.options) set_option(name, value);
-    set_option("UCI_LimitStrength", "true");
-    set_option("UCI_Elo", std::to_string(setup.elo));
-    set_option("Threads", std::to_string(setup.threads));
-    set_option("Hash", std::to_string(setup.hash_mb));
+    }
+    m_side_applied_options[side] = desired;
 
     chess_engine_send(engine, "ucinewgame");
     chess_engine_send(engine, "isready");
     char* ready = chess_engine_read_until(engine, "readyok");
-    if (ready) chess_engine_free_string(ready);
+    if (!ready) {
+        release_side_engine(side);
+        return nullptr;
+    }
+    chess_engine_free_string(ready);
 
     return engine;
 }
@@ -485,8 +649,7 @@ void ChessboardTab::run_engine_calculation(bool white, PlaySettings setup, unsig
     std::cout << "Engine " << setup.entry.name << ": " << position_cmd << std::endl;
     chess_engine_send(engine, position_cmd.c_str());
 
-    // The engine's own search command from Setup; {depth} takes the side's Depth value.
-    const std::string go_cmd = setup.entry.search_command(setup.depth);
+    const std::string go_cmd = build_play_go_command(setup);
     std::cout << "Engine " << setup.entry.name << ": " << go_cmd << std::endl;
     chess_engine_send(engine, go_cmd.c_str());
 
@@ -570,13 +733,18 @@ void ChessboardTab::trigger_engine_move() {
         return;
     }
 
+    const int side = white ? 0 : 1;
     const PlayerCard& card = white ? m_white_card : m_black_card;
     PlaySettings setup;
     setup.entry = *entry;
+    setup.limit_strength = card.limit_strength();
     setup.elo = card.elo();
     setup.threads = card.threads();
     setup.hash_mb = card.hash_mb();
     setup.depth = card.depth();
+    setup.limit = card.search_limit();
+    setup.uci_options = card.uci_overrides();
+    setup.pending_buttons.swap(m_side_pending_buttons[side]);
 
     // A new search starts a new generation. Any bestmove still in flight from an older
     // search has a different generation and is discarded in on_engine_calculation_finished.
@@ -639,6 +807,7 @@ void ChessboardTab::stop_engine_thread() {
 }
 
 ChessboardTab::~ChessboardTab() {
+    m_uci_dialog.close();
     m_clock_timer.disconnect();
     m_shutting_down = true;
     stop_engine_thread();

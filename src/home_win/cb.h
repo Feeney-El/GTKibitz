@@ -13,6 +13,7 @@
 #include <glibmm/dispatcher.h>
 
 #include <atomic>
+#include <map>
 #include <thread>
 #include <mutex>
 #include <string>
@@ -20,6 +21,8 @@
 
 #include "chessboardWidget.h"
 #include "src/config/app_config.h"
+#include "src/engines/engine_probe.h"
+#include "uci_options_dialog.h"
 
 #include <optional>
 
@@ -28,10 +31,14 @@ struct ChessEngine;
 // Everything one engine move needs: the engine from Setup, and the side's card settings.
 struct PlaySettings {
     EngineEntry entry;
-    int elo = 1100;
+    bool limit_strength = false;
+    int elo = 1500;
     int threads = 1;
     int hash_mb = 128;
     int depth = 15;
+    SearchLimit limit{SearchLimitMode::Depth, 15};
+    std::map<std::string, std::string> uci_options;
+    std::vector<std::string> pending_buttons;
 };
 #include "chess_logic_rs.h"
 #include "moveTable.h"
@@ -64,6 +71,7 @@ private:
     void refresh_engine_choices();
     void on_engine_choice_changed(bool white);
     void on_engine_settings_changed(bool white);
+    void on_uci_options_requested(bool white);
     std::optional<EngineEntry> selected_engine(bool white) const;
     ChessEngine* ensure_side_engine(int side, const PlaySettings& setup);
     void release_side_engine(int side);
@@ -129,6 +137,11 @@ private:
     std::atomic<ChessEngine*> m_side_engine[2] = {nullptr, nullptr};
     std::mutex m_side_engine_mutex;
     std::string m_side_engine_name[2];
+    std::string m_card_engine_name[2];
+    std::vector<UciOption> m_side_option_defs[2];
+    std::map<std::string, std::string> m_side_applied_options[2];
+    std::vector<std::string> m_side_pending_buttons[2];
+    UciOptionsDialog m_uci_dialog;
 
     // Set while the search thread exists, cleared by the thread as it returns. Lets the
     // destructor wait for the thread without joining a thread that is blocked on an engine.

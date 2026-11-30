@@ -38,8 +38,10 @@ Both colours use it, so their panels are identical by construction.
   defect — Black stacked its controls vertically while White laid them side by side and offered no
   engine fields at all — and a shared widget makes that class of drift impossible.
 - **A card shows one type's fields at a time**, in a `Gtk::Stack` (crossfade): Human → name, time
-  control presets and clock spinners; Engine → strength, depth, threads, hash. A stack keeps the card
-  at the height of its tallest page, so switching type does not make the row jump.
+  control presets and clock spinners; Engine → engine selector + `UCI…` options button, optional
+  `Limit Elo` toggle + Elo slider, search limit selector (`Depth`, `Nodes`, `Time (ms)`, or
+  `Engine default`) + value spinner, and `Threads` / `Hash MB`. A stack keeps the card at the height
+  of its tallest page, so switching type does not make the row jump.
 - **Time control is preset-first**: 1|0, 3|2, 10|5, 30|0 fill the clock spinners and lock them, and
   Custom unlocks both. Presentation-wise this is the familiar choice; it also makes an inconsistent
   preset/clock pair impossible to display.
@@ -60,16 +62,22 @@ Both colours use it, so their panels are identical by construction.
   discarded if its side ran out first.
 - **The player type and time control lock when the clocks start.** The cards' identity row and
   Human page are disabled once the clocks run, so the time control cannot change mid-game. An
-  engine's search settings (engine choice, depth, threads, hash, Elo) stay editable: changing them
-  cancels a search that is already running, discards its `bestmove`, and restarts with the new
-  values, so a depth change takes effect immediately instead of waiting for a slow search to end.
+  engine's search settings (engine choice, search limit mode/value, threads, hash, Elo, and UCI
+  option overrides) stay editable: changing them cancels a search that is already running, discards
+  its `bestmove`, and restarts with the new values, so a limit or UCI option change takes effect
+  immediately instead of waiting for a slow search to end.
 - **Each engine side has its own engine, chosen from Setup.** The engine page of each card has a
-  dropdown of the engines in `config.json` (see `setup-tab`). Each engine side launches its own process
-  on its first move and keeps it. Changing a side's engine or search settings while it is thinking
-  cancels that search (UCI `stop`), throws away the partial `bestmove`, and starts a fresh search
-  with the new engine/settings. The side's Depth goes into the engine's `go` template, and its Elo,
-  threads and hash are sent only when the engine declares them in its `uci` reply, so Lc0 is never
-  sent `UCI_Elo`.
+  dropdown of the engines in `config.json` (see `setup-tab`) and a `UCI…` button that opens
+  `UciOptionsDialog` (`src/home_win/uci_options_dialog.{h,cpp}`). The dialog probes the selected
+  engine's `uci` reply (cached per binary path), presents a filterable editor for every declared
+  `check`, `spin`, `combo`, `string`, and `button` option, and syncs `Threads`, `Hash`,
+  `UCI_LimitStrength`, and `UCI_Elo` bidirectionally with the card's quick controls. Each engine
+  side launches its own process on its first move and keeps it; whenever UCI options change on a
+  running engine, only the changed or reset options are re-sent (`setoption` + `isready`/`readyok`)
+  before the next `position`/`go`. Switching engines resets that side's per-engine UCI overrides and
+  initialises the limit control from the newly chosen engine's `go` template (e.g. `go nodes 1` →
+  `Nodes: 1`, `go depth {depth}` → `Depth`). Only options declared in the engine's `uci` reply are
+  ever sent, so Lc0 is never sent `UCI_Elo`.
   - *Rejected:* one dropdown for the whole tab. Two engines can play each other only when each side has
     its own choice.
 - **Closing never waits for an engine to finish thinking.** Closing the tab first sends `stop` to
