@@ -98,12 +98,16 @@ both paths at once.
   destination plays the move. A click on any other square clears the selection and selects the clicked
   piece, if the square holds one, so switching to another piece takes one click. A click on an empty
   square or the selected square only clears the selection.
-- **A drag moves a piece, and a press that does not move is a click.** Pressing a piece and moving
-  the pointer past 4 px selects it and lifts it under the pointer; the piece is drawn centred on the
-  pointer, and its origin square is empty. Releasing on a legal destination plays the move (promotion
-  asks as a click does). Releasing on the origin keeps the piece selected. Releasing anywhere else, or
-  off the board, cancels. One gesture (`Gtk::GestureDrag`) handles both, so a click is recognised at
-  release rather than at press.
+- **A pressed piece lifts at once, and a press that does not move is a click.** The press itself starts
+  the lift: the piece is drawn centred on the pointer and its origin square is empty before the pointer
+  has travelled at all, the way chess.com and lichess pick a piece up on mousedown. `Gtk::GestureDrag`
+  begins tracking at that same press, so the lift and the drag share one gesture; past 4 px of travel
+  the piece is selected and its legal destinations appear, and under the threshold it already follows
+  the pointer. While a piece is held, the square under the pointer is filled grey as the drop preview —
+  not the origin square, which keeps its selection highlight. Releasing on a legal destination plays
+  the move (promotion asks as a click does). Releasing on the origin keeps the piece selected.
+  Releasing anywhere else, or off the board, cancels. A release without travel is a click, recognised
+  at release rather than at press.
 
 ## Coordinates
 

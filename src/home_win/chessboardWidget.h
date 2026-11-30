@@ -104,6 +104,8 @@ protected:
     void on_drag_begin(double x, double y);
     void on_drag_update(double offset_x, double offset_y);
     void on_drag_end(double offset_x, double offset_y);
+    // A cancelled gesture never gets drag-end: drop the lift so no piece is left floating.
+    void on_drag_cancel(Gdk::EventSequence* sequence);
 
 private:
     void load_pieces();
@@ -172,6 +174,17 @@ private:
     bool m_dragging = false;
     double m_drag_x = 0.0;
     double m_drag_y = 0.0;
+
+    // A pressed piece is lifted immediately: it is drawn centred on the pointer from the press on,
+    // before the pointer has travelled far enough for a drag — chess.com and lichess pick a piece up
+    // on mousedown. m_dragging stays false until kDragThreshold is passed.
+    bool m_lifted = false;
+    // Square under the pointer while a piece is lifted, drawn grey as the drop preview. -1 when the
+    // pointer is off the board or back over the piece's own square.
+    int m_hover_row = -1;
+    int m_hover_col = -1;
+    // Drop preview from the pointer position; clears the pair off the board or over the origin.
+    void update_hover_square(double x, double y);
 
     std::vector<BoardArrow> m_arrows;
 

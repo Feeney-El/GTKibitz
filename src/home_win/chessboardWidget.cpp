@@ -243,6 +243,7 @@ ChessboardWidget::ChessboardWidget() {
     drag_gesture->signal_drag_begin().connect(sigc::mem_fun(*this, &ChessboardWidget::on_drag_begin));
     drag_gesture->signal_drag_update().connect(sigc::mem_fun(*this, &ChessboardWidget::on_drag_update));
     drag_gesture->signal_drag_end().connect(sigc::mem_fun(*this, &ChessboardWidget::on_drag_end));
+    drag_gesture->signal_cancel().connect(sigc::mem_fun(*this, &ChessboardWidget::on_drag_cancel));
     add_controller(drag_gesture);
 }
 
@@ -772,6 +773,20 @@ bool ChessboardWidget::square_at(double x, double y, int& row, int& col) const {
     return true;
 }
 
+void ChessboardWidget::update_hover_square(double x, double y) {
+    int row = -1;
+    int col = -1;
+    if (!square_at(x, y, row, col) || (row == m_press_row && col == m_press_col)) {
+        // Off the board, or back over the square the piece came from: no drop preview. The origin
+        // keeps its own selection highlight instead of a grey square on top of it.
+        m_hover_row = -1;
+        m_hover_col = -1;
+        return;
+    }
+    m_hover_row = row;
+    m_hover_col = col;
+}
+
 void ChessboardWidget::select_square(int row, int col) {
     m_select_row = row;
     m_select_col = col;
@@ -855,6 +870,9 @@ void ChessboardWidget::on_drag_begin(double x, double y) {
     m_press_row = -1;
     m_press_col = -1;
     m_dragging = false;
+    m_lifted = false;
+    m_hover_row = -1;
+    m_hover_col = -1;
     if (!m_board_surface || !m_input_enabled) return;
 
     int row = -1;
@@ -862,22 +880,42 @@ void ChessboardWidget::on_drag_begin(double x, double y) {
     if (square_at(x, y, row, col) && m_board_state[row][col] != "  " && !m_board_state[row][col].empty()) {
         m_press_row = row;
         m_press_col = col;
+        // Hold effect: the piece is lifted on the press itself and drawn centred on the pointer, so
+        // a click that never moves still reads as picking the piece up. The drag proper (selection,
+        // legal-move dots) only starts once the pointer passes kDragThreshold in on_drag_update.
+        m_lifted = true;
+        m_drag_x = x;
+        m_drag_y = y;
+        queue_draw();
     }
 }
 
 void ChessboardWidget::on_drag_update(double offset_x, double offset_y) {
-    if (m_press_row < 0) return;
+    if (!m_lifted) return;
+    // The pointer drives both the floating piece and the grey drop preview, including movement
+    // under the drag threshold where the piece follows the cursor without yet being a drag.
+    m_drag_x = m_press_x + offset_x;
+    m_drag_y = m_press_y + offset_y;
+    update_hover_square(m_drag_x, m_drag_y);
+
     if (!m_dragging) {
-        if (std::hypot(offset_x, offset_y) < kDragThreshold) return;
+        if (std::hypot(offset_x, offset_y) < kDragThreshold) {
+            queue_draw();
+            return;
+        }
         m_dragging = true;
         select_square(m_press_row, m_press_col);
     }
-    m_drag_x = m_press_x + offset_x;
-    m_drag_y = m_press_y + offset_y;
     queue_draw();
 }
 
 void ChessboardWidget::on_drag_end(double offset_x, double offset_y) {
+    // The lifted piece lands (or goes back) before anything else reads the board, so the draw that
+    // follows the release shows the piece on its square and no grey preview.
+    m_lifted = false;
+    m_hover_row = -1;
+    m_hover_col = -1;
+
     if (!m_dragging) {
         // No real movement: this is a click at the press point.
         const double x = m_press_x;
@@ -904,6 +942,16 @@ void ChessboardWidget::on_drag_end(double offset_x, double offset_y) {
     } else if (!play_selected_to(row, col, false)) {
         clear_selection();
     }
+    queue_draw();
+}
+
+void ChessboardWidget::on_drag_cancel(Gdk::EventSequence* /*sequence*/) {
+    m_lifted = false;
+    m_dragging = false;
+    m_hover_row = -1;
+    m_hover_col = -1;
+    m_press_row = -1;
+    m_press_col = -1;
     queue_draw();
 }
 
@@ -1094,7 +1142,19 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
         cr->restore();
     }
     
-    // 4b. File and rank labels, over the highlights so a highlighted square cannot hide them.
+    // 4b. Drop preview: the square under the pointer turns grey while a piece is held, so a release
+    //     reads as landing exactly there. Drawn after the destination dots it covers, but under the
+    //     pieces so the square's own occupant stays visible through the translucent fill.
+    if (m_lifted && m_hover_row >= 0 && m_hover_col >= 0) {
+        auto [hvr, hvc] = visual_to_logical(m_hover_row, m_hover_col);
+        cr->save();
+        cr->set_source_rgba(0.35, 0.35, 0.35, 0.38);
+        cr->rectangle(hvc * sq_w, hvr * sq_h, sq_w, sq_h);
+        cr->fill();
+        cr->restore();
+    }
+
+    // 4c. File and rank labels, over the highlights so a highlighted square cannot hide them.
     draw_coordinates(cr, sq_w, sq_h);
 
     // 5. Pieces that vanished between the two positions fade out where they stood. They are
@@ -1140,7 +1200,8 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
             }
 
             auto [lr, lc] = visual_to_logical(vr, vc);
-            if (m_dragging && lr == m_select_row && lc == m_select_col) continue;
+            // The lifted piece is drawn under the pointer at step 6b instead of on its square.
+            if (m_lifted && lr == m_press_row && lc == m_press_col) continue;
             std::string code = m_board_state[lr][lc];
             if (code.empty()) continue;
             
@@ -1181,9 +1242,10 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
         }
     }
     
-    // 6b. The piece being dragged follows the pointer, centred on it.
-    if (m_dragging && m_select_row >= 0) {
-        auto piece = m_pieces.find(m_board_state[m_select_row][m_select_col]);
+    // 6b. The held piece follows the pointer, centred on it — from the press itself, not only once a
+    //     drag is recognised, which is what gives a click its lift.
+    if (m_lifted && m_press_row >= 0) {
+        auto piece = m_pieces.find(m_board_state[m_press_row][m_press_col]);
         if (piece != m_pieces.end() && piece->second) {
             auto surface = piece->second;
             const double px = (m_drag_x - offset_x) / scaled;
