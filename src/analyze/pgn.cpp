@@ -308,3 +308,58 @@ std::string movetext_until(const MoveNode* node) {
     }
     return text;
 }
+
+namespace {
+
+// One move, numbered when the line needs it: a White move always carries its number, and a Black
+// move does unless White's move immediately precedes it on the same line.
+void append_pgn_move(std::string& out, const MoveNode* move, bool follows_white) {
+    if (!out.empty()) out += ' ';
+    if (move->white) {
+        out += std::to_string(move->move_number) + ". ";
+    } else if (!follows_white) {
+        out += std::to_string(move->move_number) + "... ";
+    }
+    out += move->san;
+    if (const char* symbol = move_annotation_symbol(move->pgn_annotation);
+        symbol != nullptr && symbol[0] != '\0') {
+        out += symbol;
+    }
+}
+
+// One line of play from `move` down its first child. After each move its alternatives are written
+// as parenthesised variations — in PGN a variation follows the move it replaces. `alternatives` is
+// false for the first move of a variation: the caller already wrote that position's alternatives,
+// and writing them again would walk back up the tree forever.
+void append_pgn_line(std::string& out, const MoveNode* move, bool follows_white, bool alternatives) {
+    for (; move; move = move->children.empty() ? nullptr : move->children.front().get()) {
+        append_pgn_move(out, move, follows_white);
+        follows_white = move->white;
+        if (alternatives && move->parent) {
+            for (const auto& sibling : move->parent->children) {
+                if (sibling.get() == move) continue;
+                std::string variation;
+                append_pgn_line(variation, sibling.get(), false, false);
+                out += " (" + variation + ")";
+                // The variation interrupts the line, so the next move carries its own number.
+                follows_white = false;
+            }
+        }
+        alternatives = true;
+    }
+}
+
+} // namespace
+
+std::string pgn_from_tree(const MoveTree& tree) {
+    if (!tree.root() || tree.root()->children.empty()) return {};
+
+    // The movetext is built on its own so a header prefix cannot leave a stray space before its
+    // first move.
+    std::string movetext;
+    append_pgn_line(movetext, tree.root()->children.front().get(), false, true);
+    movetext += " *";
+
+    if (tree.root_fen() == kStartFen) return movetext;
+    return "[FEN \"" + tree.root_fen() + "\"]\n\n" + movetext;
+}

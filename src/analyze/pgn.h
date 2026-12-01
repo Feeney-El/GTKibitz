@@ -16,3 +16,10 @@ bool parse_pgn(const std::string& text, MoveTree& tree, std::string& error);
 // 2. Nf3 Nc6". No headers, no result, no variations. Each move keeps its own number and side, so a
 // game read from a FEN starts at its real move ("27... Rb8") instead of pretending to be the first.
 std::string movetext_until(const MoveNode* node);
+
+// The whole tree as PGN text: a [FEN] header when the game does not start at the standard position,
+// then the main line with every alternative written as a parenthesised variation after the move it
+// replaces, PGN annotations as move suffixes, and the result "*". Comments, clocks and the other
+// headers are not written, because the tree does not keep them; the text parses back into the same
+// moves and variations.
+std::string pgn_from_tree(const MoveTree& tree);

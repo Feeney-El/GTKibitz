@@ -30,11 +30,12 @@ MoveListView::MoveListView() {
     // Non-editable, but still the thing that holds the keys: a click on a move focuses it.
     m_text.set_can_focus(true);
 
-    // The move menu: three items built by hand, so it needs no action group (see the spec).
+    // The move menu: four items built by hand, so it needs no action group (see the spec).
     m_menu.add_css_class("menu");
     m_menu.set_has_arrow(false);
     m_menu.set_parent(m_text);
     m_menu.set_child(m_menu_box);
+    m_make_main_item = add_menu_item("Make main line", m_signal_make_main_line);
     add_menu_item("Copy PGN until here", m_signal_copy_pgn);
     add_menu_item("Remove move from here", m_signal_remove_from);
     add_menu_item("Copy FEN now", m_signal_copy_fen);
@@ -126,7 +127,7 @@ MoveListView::~MoveListView() {
     if (m_menu.get_parent()) m_menu.unparent();
 }
 
-void MoveListView::add_menu_item(const Glib::ustring& label, sigc::signal<void(MoveNode*)>& signal) {
+Gtk::Button* MoveListView::add_menu_item(const Glib::ustring& label, sigc::signal<void(MoveNode*)>& signal) {
     auto* item = Gtk::make_managed<Gtk::Button>(label);
     item->add_css_class("flat");
     item->set_halign(Gtk::Align::FILL);
@@ -138,10 +139,13 @@ void MoveListView::add_menu_item(const Glib::ustring& label, sigc::signal<void(M
         signal.emit(node);
     });
     m_menu_box.append(*item);
+    return item;
 }
 
 void MoveListView::open_move_menu(MoveNode* node, double x, double y) {
     m_menu_node = node;
+    // A branch's own move needs no promotion; only an alternative does.
+    m_make_main_item->set_sensitive(!MoveTree::is_main_line(node));
     m_menu.set_pointing_to(Gdk::Rectangle(static_cast<int>(x), static_cast<int>(y), 1, 1));
     m_menu.popup();
 }

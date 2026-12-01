@@ -492,6 +492,7 @@ AnalyzeTab::AnalyzeTab() {
     m_moves_title.set_xalign(0.0);
     m_moves_view.set_margin(6);
     m_moves_view.signal_node_selected().connect(sigc::mem_fun(*this, &AnalyzeTab::on_move_selected));
+    m_moves_view.signal_make_main_line().connect(sigc::mem_fun(*this, &AnalyzeTab::on_make_main_line));
     m_moves_view.signal_copy_pgn().connect(sigc::mem_fun(*this, &AnalyzeTab::on_copy_pgn));
     m_moves_view.signal_copy_fen().connect(sigc::mem_fun(*this, &AnalyzeTab::on_copy_fen));
     m_moves_view.signal_remove_from().connect(sigc::mem_fun(*this, &AnalyzeTab::on_remove_from));
@@ -1281,6 +1282,35 @@ void AnalyzeTab::on_pv_move_clicked(const PvLine& line, size_t move_index) {
 
 // The move list's right-click menu reports a move; the clipboard, the tree, the engines and the
 // status line are all this tab's.
+void AnalyzeTab::on_make_main_line(MoveNode* node) {
+    if (!node || MoveTree::is_main_line(node)) {
+        show_status(m_pgn_status, "This move is already on the main line.", true);
+        return;
+    }
+
+    // Every fork above the move puts its branch first, so the move and its continuation read as the
+    // game and the line that was main becomes an indented variation. Nodes keep their addresses, so
+    // the selection and the board stay exactly where they were.
+    MoveTree::make_main_line(node);
+
+    // The curves scored the old main line, ply by ply; the axis now names different positions, so
+    // they go exactly as they do for a removal. A running live search is on the same position and
+    // carries on.
+    reset_plot_history();
+
+    // The paste box described the game before the promotion; rewrite it from the tree so it holds
+    // the new main line, with the old one as a variation. Load would rebuild this same tree.
+    m_pgn_view.get_buffer()->set_text(pgn_from_tree(m_tree));
+    show_status(m_pgn_status,
+                "Main line now runs through " + std::to_string(node->move_number) +
+                    (node->white ? ". " : "... ") + node->san + " — PGN updated.",
+                true);
+
+    update_move_list();
+    show_plotted_score();
+    Glib::signal_idle().connect_once(sigc::mem_fun(m_moves_view, &MoveListView::scroll_to_current));
+}
+
 void AnalyzeTab::on_copy_pgn(MoveNode* node) {
     copy_to_clipboard(movetext_until(node));
     show_status(m_pgn_status, "PGN copied — " + std::to_string(node->ply) + " plies.", true);

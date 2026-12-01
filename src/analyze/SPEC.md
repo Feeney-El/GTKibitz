@@ -18,7 +18,8 @@ moves can be compared. Each card carries a colour picker for its arrow, saved pe
 `config.json`, and an **Evaluation** toggle that puts that engine's score on the curve below. The moves of the
 game on the board are shown under the PGN box as clickable moves, with alternatives indented below
 the move they replace; the arrow keys step back and forth through them once the list has focus, and a
-move's right-click menu copies the game up to that move or cuts it off there. A
+move's right-click menu makes its branch the main line, rewrites the PGN box from the tree, copies
+the game up to that move or cuts it off there. A
 pasted PGN is read into the same move tree.
 
 ## Boundary
@@ -164,7 +165,9 @@ pasted PGN is read into the same move tree.
 - **Move tree.** Every move is a node: its UCI and SAN, the FEN after it, and its children. The first
   child is the main line; the others are variations. A move played on the board from an earlier
   position becomes a variation of that position, and a move already in the tree is reused. The tree is
-  reset by a FEN load and replaced by a PGN load.
+  reset by a FEN load and replaced by a PGN load. **Make main line** only reorders the children at
+  each fork above the chosen move, so no node changes address and pointers into the tree — the
+  selection, an engine's request — stay valid.
 - **Move list.** A read-only text box. Each line of moves is a paragraph ("1. e4 e5"), and each
   alternative to a move is a paragraph indented two characters, with a grey rule at its left; the main
   line continues in a new paragraph below it. A click on a move selects its position: the board shows it,
@@ -201,9 +204,20 @@ pasted PGN is read into the same move tree.
     popover kept appearing beside it. Focus, hit testing, the keys and the menu are the widget's own.
     The wheel is not a gesture sequence and still scrolls.
   - **Right click opens the move menu.** It selects the move first, exactly as a click does, then
-    opens a small popover of three items at the pointer; off a move there is no menu. A rebuild of
-    the list closes it, and both copies and a removal report on the PGN status line — the place the
-    tab already says what an input did.
+    opens a small popover of four items at the pointer; off a move there is no menu. A rebuild of
+    the list closes it, and every item reports on the PGN status line — the place the tab already
+    says what an input did.
+    - **Make main line** — reorders every fork above that move so its branch comes first: the move
+      and everything after it become the game, and the line that was main becomes an indented
+      variation below it. The item is greyed out on a move that is already on the main line. The
+      PGN paste box is rewritten from the tree (`pgn_from_tree`, `src/analyze/pgn.{h,cpp}`): the
+      main line first, the old main line and every other alternative in parentheses after the move
+      they replace, annotations as move suffixes, a `[FEN]` header when the game does not start at
+      the standard position, and `*` as the result. Comments, clocks and the game's other headers
+      are not kept by the tree, so the generated text has none; loading it rebuilds the same moves
+      and variations. The scored curves are cleared as for a removal, because a curve is keyed by
+      ply on the main line and those plies now name different positions; a running live search is
+      on the position on the board and carries on.
     - **Copy PGN until here** — the movetext of that move's branch, from the game's first move to that
       one: `1. e4 e5 2. Nf3 Nc6`. No headers, no result and no variations, and a branch that starts
       from a FEN keeps its real numbering (`27... Rb8`) instead of pretending to open the game.

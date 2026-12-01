@@ -151,9 +151,11 @@ protected:
     bool is_main_line_position(int ply, const std::string& fen) const;
     void on_move_selected(MoveNode* node);
     void on_pv_move_clicked(const PvLine& line, size_t move_index);
-    // The move list's right-click menu: copy the moves up to `node`, copy the position after it, or
-    // drop `node` and every continuation below it. Each one reports on the PGN status line, which is
-    // where the tab already says what an input did.
+    // The move list's right-click menu: make `node`'s branch the main line and rewrite the PGN box
+    // from the tree, copy the moves up to `node`, copy the position after it, or drop `node` and
+    // every continuation below it. Each one reports on the PGN status line, which is where the tab
+    // already says what an input did.
+    void on_make_main_line(MoveNode* node);
     void on_copy_pgn(MoveNode* node);
     void on_copy_fen(MoveNode* node);
     void on_remove_from(MoveNode* node);

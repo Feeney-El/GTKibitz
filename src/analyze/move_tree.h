@@ -50,6 +50,15 @@ public:
     // The last move of the main line below `node`.
     static MoveNode* main_line_end(MoveNode* node);
 
+    // True when every move on the path from the root to `node` is its parent's first child, so
+    // `node` is already on the main line (the root is trivially on it).
+    static bool is_main_line(const MoveNode* node);
+
+    // Reorders every fork on the path to `node` so the branch through it comes first: the move and
+    // everything after it become the main line, and the line that was main becomes a variation.
+    // Nodes themselves do not move in memory, so pointers and the open menu's move stay valid.
+    static void make_main_line(MoveNode* node);
+
 private:
     std::unique_ptr<MoveNode> m_root = std::make_unique<MoveNode>();
     int m_initial_clock_ms = -1;
