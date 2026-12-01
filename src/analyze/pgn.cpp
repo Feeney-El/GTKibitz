@@ -203,7 +203,15 @@ bool parse_pgn(const std::string& text, MoveTree& tree, std::string& error) {
             i = end == std::string::npos ? n : end;
         } else if (c == '$') {
             ++i;
+            const size_t nag_start = i;
             while (i < n && std::isdigit(uc(text[i]))) ++i;
+            if (last && i > nag_start) {
+                try {
+                    const int nag = std::stoi(text.substr(nag_start, i - nag_start));
+                    const MoveAnnotation ann = move_annotation_from_nag(nag);
+                    if (ann != MoveAnnotation::None) last->pgn_annotation = ann;
+                } catch (...) {}
+            }
         } else if (c == '[') {
             break;
         } else if (c == '(') {
@@ -236,7 +244,12 @@ bool parse_pgn(const std::string& text, MoveTree& tree, std::string& error) {
                 while (digits < word.size() && word[digits] == '.') ++digits;
                 word.erase(0, digits);
             }
-            while (!word.empty() && (word.back() == '!' || word.back() == '?')) word.pop_back();
+            size_t suffix_pos = word.size();
+            while (suffix_pos > 0 && (word[suffix_pos - 1] == '!' || word[suffix_pos - 1] == '?')) {
+                --suffix_pos;
+            }
+            const std::string suffix = word.substr(suffix_pos);
+            word.erase(suffix_pos);
 
             if (word == "1-0" || word == "0-1" || word == "1/2-1/2" || word == "*") {
                 if (open.empty()) break;
@@ -256,6 +269,10 @@ bool parse_pgn(const std::string& text, MoveTree& tree, std::string& error) {
                 return false;
             }
             last = tree.add(cursor, uci, san, next);
+            if (const MoveAnnotation ann = move_annotation_from_suffix(suffix);
+                ann != MoveAnnotation::None) {
+                last->pgn_annotation = ann;
+            }
             cursor = last;
         }
     }

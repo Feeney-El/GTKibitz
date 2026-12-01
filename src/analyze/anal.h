@@ -25,6 +25,7 @@ struct PlyScore {
     int white_centipawns = 0;
     bool mate = false;
     int mate_moves = 0;
+    std::string best_move;
 };
 
 struct EvalResult {
@@ -145,6 +146,9 @@ protected:
     void refresh_engine_cards();
     void update_move_list();
     void update_board_clocks();
+    void update_board_annotation();
+    void recompute_move_annotations();
+    bool is_main_line_position(int ply, const std::string& fen) const;
     void on_move_selected(MoveNode* node);
     void on_pv_move_clicked(const PvLine& line, size_t move_index);
     // The move list's right-click menu: copy the moves up to `node`, copy the position after it, or

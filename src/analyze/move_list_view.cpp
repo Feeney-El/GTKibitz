@@ -2,6 +2,8 @@
 
 #include <gdk/gdkkeysyms.h>
 #include <gdkmm/cursor.h>
+#include <gdkmm/pixbuf.h>
+#include <gdkmm/texture.h>
 #include <glibmm/main.h>
 #include <gtkmm/eventcontrollermotion.h>
 #include <gtkmm/eventcontrollerkey.h>
@@ -9,9 +11,12 @@
 #include <gtkmm/gestureclick.h>
 #include <gtkmm/shortcutcontroller.h>
 
+#include <array>
+
 namespace {
 constexpr int kRuleGap = 6;
 constexpr double kRuleGrey = 0.81;
+constexpr int kInlineBadgePx = 15;
 }
 
 MoveListView::MoveListView() {
@@ -90,6 +95,30 @@ MoveListView::MoveListView() {
 
     // Last: it walks the controllers, so everything this widget installs itself has to be in place.
     drop_text_view_controllers();
+    load_annotation_icons();
+}
+
+void MoveListView::load_annotation_icons() {
+    constexpr std::array<MoveAnnotation, 6> kTypes = {
+        MoveAnnotation::Brilliant,
+        MoveAnnotation::Great,
+        MoveAnnotation::Interesting,
+        MoveAnnotation::Inaccuracy,
+        MoveAnnotation::Mistake,
+        MoveAnnotation::Blunder,
+    };
+    for (MoveAnnotation ann : kTypes) {
+        const char* path = move_annotation_icon_path(ann);
+        if (!path) continue;
+        try {
+            auto pixbuf = Gdk::Pixbuf::create_from_file(path, kInlineBadgePx, kInlineBadgePx, true);
+            if (pixbuf) {
+                m_annotation_icons[ann] = Gdk::Texture::create_for_pixbuf(pixbuf);
+            }
+        } catch (const Glib::Error&) {
+            // Missing or unreadable icon falls back to text symbol in insert_move().
+        }
+    }
 }
 
 MoveListView::~MoveListView() {
@@ -206,6 +235,27 @@ void MoveListView::insert_move(const Glib::RefPtr<Gtk::TextBuffer>& buffer, Move
     m_tag_nodes[tag->gobj()] = node;
     m_node_offsets[node] = buffer->get_char_count();
     buffer->insert_with_tag(buffer->end(), text, tag);
+
+    const MoveAnnotation ann = node->effective_annotation();
+    if (ann != MoveAnnotation::None) {
+        const auto icon_it = m_annotation_icons.find(ann);
+        if (icon_it != m_annotation_icons.end() && icon_it->second) {
+            const int gap_start = buffer->get_char_count();
+            buffer->insert(buffer->end(), "\xE2\x80\xAF");
+            const int icon_start = buffer->get_char_count();
+            buffer->insert_paintable(buffer->end(), icon_it->second);
+            const int icon_end = buffer->get_char_count();
+
+            buffer->apply_tag(tag, buffer->get_iter_at_offset(gap_start),
+                              buffer->get_iter_at_offset(icon_end));
+            auto rise_tag = buffer->create_tag();
+            rise_tag->property_rise().set_value(-2 * PANGO_SCALE);
+            buffer->apply_tag(rise_tag, buffer->get_iter_at_offset(icon_start),
+                              buffer->get_iter_at_offset(icon_end));
+        } else {
+            buffer->insert_with_tag(buffer->end(), move_annotation_symbol(ann), tag);
+        }
+    }
 }
 
 void MoveListView::end_paragraph(const Glib::RefPtr<Gtk::TextBuffer>& buffer, int begin, int depth) {

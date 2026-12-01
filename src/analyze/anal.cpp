@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <iomanip>
 #include <set>
@@ -81,6 +82,121 @@ bool is_terminal_position(const std::string& fen, bool& is_checkmate) {
     if (buf[0] != '\0') return false;
     is_checkmate = (check_state_from_fen(fen.c_str()) == 2);
     return true;
+}
+
+double mover_win_prob(const PlyScore& score, bool mover_is_white) {
+    double white_win = 0.5;
+    if (score.mate) {
+        white_win = (score.white_centipawns > 0) ? 1.0 : 0.0;
+    } else {
+        white_win = 1.0 / (1.0 + std::exp(-0.00368208 * score.white_centipawns));
+    }
+    return mover_is_white ? white_win : (1.0 - white_win);
+}
+
+int piece_value_at_square(const std::string& fen, const std::string& sq) {
+    if (sq.size() < 2 || sq[0] < 'a' || sq[0] > 'h' || sq[1] < '1' || sq[1] > '8') return 0;
+    const int target_col = sq[0] - 'a';
+    const int target_row = 7 - (sq[1] - '1');
+    const size_t placement_end = std::min(fen.find(' '), fen.size());
+    int row = 0;
+    int col = 0;
+    for (size_t i = 0; i < placement_end && row < 8; ++i) {
+        const char c = fen[i];
+        if (c == '/') {
+            ++row;
+            col = 0;
+        } else if (c >= '1' && c <= '8') {
+            col += c - '0';
+        } else {
+            if (row == target_row && col == target_col) {
+                switch (std::toupper(static_cast<unsigned char>(c))) {
+                case 'P': return 1;
+                case 'N':
+                case 'B': return 3;
+                case 'R': return 5;
+                case 'Q': return 9;
+                default: return 0;
+                }
+            }
+            ++col;
+        }
+    }
+    return 0;
+}
+
+bool opponent_can_capture_square(const std::string& fen_after, const std::string& dest_sq) {
+    if (dest_sq.size() < 2) return false;
+    char buf[4096] = {0};
+    if (generate_valid_move(fen_after.c_str(), buf, sizeof buf) != 0) return false;
+    std::istringstream iss(buf);
+    std::string mv;
+    while (iss >> mv) {
+        if (mv.size() >= 4 && mv.compare(2, 2, dest_sq) == 0) return true;
+    }
+    return false;
+}
+
+int count_legal_moves(const std::string& fen) {
+    char buf[4096] = {0};
+    if (generate_valid_move(fen.c_str(), buf, sizeof buf) != 0) return 0;
+    std::istringstream iss(buf);
+    std::string mv;
+    int count = 0;
+    while (iss >> mv) ++count;
+    return count;
+}
+
+MoveAnnotation classify_move(const MoveNode& node, const PlyScore& before, const PlyScore& after,
+                             const PlyScore* prev_before) {
+    const double before_win = mover_win_prob(before, node.white);
+    const double after_win = mover_win_prob(after, node.white);
+    const double win_loss = std::max(0.0, before_win - after_win);
+
+    if (win_loss >= 0.20) return MoveAnnotation::Blunder;
+    if (win_loss >= 0.10) return MoveAnnotation::Mistake;
+    if (win_loss >= 0.05) return MoveAnnotation::Inaccuracy;
+
+    if (node.ply > 6 && node.parent && node.uci.size() >= 4 && win_loss <= 0.015 &&
+        after_win >= 0.45 && count_legal_moves(node.parent->fen) > 1) {
+        const bool is_best = !before.best_move.empty() && node.uci == before.best_move;
+        if (is_best && after_win >= 0.55) {
+            const int moved_val = piece_value_at_square(node.parent->fen, node.uci.substr(0, 2));
+            const int captured_val = piece_value_at_square(node.parent->fen, node.uci.substr(2, 2));
+            if (moved_val >= 3 && (moved_val - captured_val) >= 2 &&
+                opponent_can_capture_square(node.fen, node.uci.substr(2, 2))) {
+                return MoveAnnotation::Brilliant;
+            }
+        }
+        if (after.mate && after_win == 1.0 && !before.mate) {
+            return MoveAnnotation::Great;
+        }
+        if (is_best && prev_before != nullptr &&
+            (before_win - mover_win_prob(*prev_before, node.white)) >= 0.15) {
+            return MoveAnnotation::Great;
+        }
+    }
+
+    // Speculative / fighting piece sacrifices that do not already qualify as Brilliant or Great.
+    if (node.ply > 6 && node.parent && node.uci.size() >= 4 && win_loss < 0.05 &&
+        after_win >= 0.40 && count_legal_moves(node.parent->fen) > 1) {
+        const int moved_val = piece_value_at_square(node.parent->fen, node.uci.substr(0, 2));
+        const int captured_val = piece_value_at_square(node.parent->fen, node.uci.substr(2, 2));
+        if (moved_val >= 3 && (moved_val - captured_val) >= 2 &&
+            opponent_can_capture_square(node.fen, node.uci.substr(2, 2))) {
+            return MoveAnnotation::Interesting;
+        }
+    }
+
+    return MoveAnnotation::None;
+}
+
+void clear_eval_annotations_recursive(MoveNode* node) {
+    if (!node) return;
+    node->eval_annotation = MoveAnnotation::None;
+    for (auto& child : node->children) {
+        clear_eval_annotations_recursive(child.get());
+    }
 }
 
 std::string trimmed(const Glib::ustring& text) {
@@ -764,6 +880,7 @@ void AnalyzeTab::reset_plot_history() {
         run->evaluation_cache_complete = false;
         run->evaluation_cache_key.clear();
     }
+    clear_eval_annotations_recursive(m_tree.root());
     rebuild_plot();
 }
 
@@ -776,6 +893,7 @@ void AnalyzeTab::on_engine_plot_toggled(const std::string& name, bool plotted) {
     if (plotted) start_walk(*run);
     else if (run->walk_total > 0) stop_run(*run);
     rebuild_plot();
+    recompute_move_annotations();
 }
 
 EvalRequest AnalyzeTab::live_request(const EngineRun& run) const {
@@ -1037,9 +1155,58 @@ void AnalyzeTab::on_plot_ply_clicked(int ply) {
 
 void AnalyzeTab::update_move_list() {
     m_moves_view.show(m_tree.root(), m_current);
-    // Every selection change goes through here, so the chart's solid line and clocks follow it.
+    // Every selection change goes through here, so the chart's solid line, clocks, and board badge follow it.
     m_eval_plot.set_current_ply(m_current ? m_current->ply : -1);
     update_board_clocks();
+    update_board_annotation();
+}
+
+void AnalyzeTab::update_board_annotation() {
+    if (m_current && m_current->parent && m_current->uci.size() >= 4) {
+        const MoveAnnotation ann = m_current->effective_annotation();
+        if (ann != MoveAnnotation::None) {
+            m_board_analyze.set_move_annotation(m_current->uci.substr(2, 2), ann);
+            return;
+        }
+    }
+    m_board_analyze.clear_move_annotation();
+}
+
+void AnalyzeTab::recompute_move_annotations() {
+    clear_eval_annotations_recursive(m_tree.root());
+
+    const EngineRun* source = nullptr;
+    for (const auto& run : m_runs) {
+        if (run->plotted && !run->eval_by_ply.empty()) {
+            source = run.get();
+            break;
+        }
+    }
+    if (source && m_tree.root()) {
+        MoveNode* node = m_tree.root()->children.empty() ? nullptr : m_tree.root()->children.front().get();
+        while (node) {
+            const auto before_it = source->eval_by_ply.find(node->ply - 1);
+            const auto after_it = source->eval_by_ply.find(node->ply);
+            if (before_it != source->eval_by_ply.end() && after_it != source->eval_by_ply.end()) {
+                const auto prev_it = source->eval_by_ply.find(node->ply - 2);
+                const PlyScore* prev_before =
+                    (prev_it != source->eval_by_ply.end()) ? &prev_it->second : nullptr;
+                node->eval_annotation = classify_move(*node, before_it->second, after_it->second,
+                                                      prev_before);
+            }
+            node = node->children.empty() ? nullptr : node->children.front().get();
+        }
+    }
+
+    update_move_list();
+}
+
+bool AnalyzeTab::is_main_line_position(int ply, const std::string& fen) const {
+    const MoveNode* node = m_tree.root();
+    for (int i = 0; i < ply && node && !node->children.empty(); ++i) {
+        node = node->children.front().get();
+    }
+    return node && node->ply == ply && node->fen == fen;
 }
 
 void AnalyzeTab::update_board_clocks() {
@@ -1479,9 +1646,11 @@ void AnalyzeTab::on_evaluation_finished() {
                 continue;
             }
 
-            if (result.multipv == 1) {
-                // The curve: the last score per ply, kept whether or not this engine is plotted.
-                run.eval_by_ply[result.ply] = PlyScore{result.white_centipawns, result.mate, result.mate_moves};
+            if (result.multipv == 1 &&
+                (result.walk || is_main_line_position(result.ply, result.fen))) {
+                // The curve: the last score per ply on the main line, kept whether or not this engine is plotted.
+                run.eval_by_ply[result.ply] =
+                    PlyScore{result.white_centipawns, result.mate, result.mate_moves, result.best_move};
                 if (run.plotted) plot_changed = true;
             }
 
@@ -1549,6 +1718,9 @@ void AnalyzeTab::on_evaluation_finished() {
         }
         run->cv.notify_all();
         run->card->set_status("Analysed " + std::to_string(total) + " positions");
+    }
+    if (!walks_done.empty()) {
+        recompute_move_annotations();
     }
 
     // The bar and the status line stay single-valued, so the first engine with a score drives them.

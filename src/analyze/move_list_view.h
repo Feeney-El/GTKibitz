@@ -2,6 +2,7 @@
 
 #include "move_tree.h"
 
+#include <gdkmm/paintable.h>
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
 #include <gtkmm/drawingarea.h>
@@ -62,6 +63,7 @@ private:
     // GtkTextView's own text-interaction controllers go — its Cut/Copy/Paste popover, caret
     // placement, drag selection and text keybindings. See the Analyze tab's spec, "The move list".
     void drop_text_view_controllers();
+    void load_annotation_icons();
 
     Gtk::TextView m_text;
     Gtk::DrawingArea m_rules;
@@ -79,6 +81,7 @@ private:
     std::map<GtkTextTag*, MoveNode*> m_tag_nodes;
     // Where each move starts in the buffer, so a keyboard-selected move can be scrolled into view.
     std::map<const MoveNode*, int> m_node_offsets;
+    std::map<MoveAnnotation, Glib::RefPtr<Gdk::Paintable>> m_annotation_icons;
     std::vector<Block> m_blocks;
     sigc::signal<void(MoveNode*)> m_signal_node_selected;
     sigc::signal<void(int)> m_step_requested;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "move_annotation.h"
+
 #include <memory>
 #include <string>
 #include <vector>
@@ -14,6 +16,11 @@ struct MoveNode {
     bool white = false; // made by White
     int clock_ms = -1;  // remaining clock after this move ([%clk]), -1 when absent
     int spent_ms = -1;  // time spent on this move ([%timestamp] / [%emt]), -1 when absent
+    MoveAnnotation pgn_annotation = MoveAnnotation::None;
+    MoveAnnotation eval_annotation = MoveAnnotation::None;
+    MoveAnnotation effective_annotation() const {
+        return eval_annotation != MoveAnnotation::None ? eval_annotation : pgn_annotation;
+    }
     MoveNode* parent = nullptr;
     std::vector<std::unique_ptr<MoveNode>> children; // children[0] is the main line, the rest are variations
 };

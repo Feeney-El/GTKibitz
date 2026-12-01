@@ -21,6 +21,7 @@
 #include <cmath>
 
 #include <algorithm>
+#include <array>
 #include <string>
 #include <vector>
 
@@ -227,6 +228,7 @@ ChessboardWidget::ChessboardWidget() {
     m_piece_set = AppConfig::instance().piece_set();
     load_pieces();
     load_captured_pieces();
+    load_annotation_icons();
     // Setup > Appearance writes the choice to AppConfig; every open board picks it up from here.
     AppConfig::instance().signal_piece_set_changed().connect(
         sigc::mem_fun(*this, &ChessboardWidget::on_piece_set_changed));
@@ -279,6 +281,40 @@ void ChessboardWidget::load_pieces() {
         pieces = load(m_piece_set);
     }
     m_pieces = std::move(pieces);
+}
+
+void ChessboardWidget::load_annotation_icons() {
+    constexpr std::array<MoveAnnotation, 6> kTypes = {
+        MoveAnnotation::Brilliant,
+        MoveAnnotation::Great,
+        MoveAnnotation::Interesting,
+        MoveAnnotation::Inaccuracy,
+        MoveAnnotation::Mistake,
+        MoveAnnotation::Blunder,
+    };
+    for (MoveAnnotation ann : kTypes) {
+        const char* path = move_annotation_icon_path(ann);
+        if (!path) continue;
+        // load_piece_surface uses Gdk::Pixbuf -> Gdk::Texture -> Cairo::ImageSurface so both SVG and PNG load cleanly.
+        if (auto surface = load_piece_surface(path);
+            surface && surface->get_width() > 0 && surface->get_height() > 0) {
+            m_annotation_icons[ann] = surface;
+        }
+    }
+}
+
+void ChessboardWidget::set_move_annotation(const std::string& dest_square, MoveAnnotation annotation) {
+    if (m_annotation_square == dest_square && m_annotation == annotation) return;
+    m_annotation_square = dest_square;
+    m_annotation = annotation;
+    queue_draw();
+}
+
+void ChessboardWidget::clear_move_annotation() {
+    if (m_annotation == MoveAnnotation::None && m_annotation_square.empty()) return;
+    m_annotation_square.clear();
+    m_annotation = MoveAnnotation::None;
+    queue_draw();
 }
 
 void ChessboardWidget::set_piece_set(const std::string& set) {
@@ -1332,6 +1368,40 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
             cr->close_path();
             cr->fill();
             cr->restore();
+        }
+    }
+
+    // 8. Move classification badge at the top-right corner of the destination square.
+    if (m_annotation != MoveAnnotation::None && m_annotation_square.size() == 2) {
+        auto [arow, acol] = algebraic_to_logical(m_annotation_square);
+        if (arow >= 0 && arow < 8 && acol >= 0 && acol < 8) {
+            const auto icon_it = m_annotation_icons.find(m_annotation);
+            if (icon_it != m_annotation_icons.end() && icon_it->second) {
+                const auto& surface = icon_it->second;
+                auto [vr, vc] = visual_to_logical(arow, acol);
+                const double badge_size = sq_w * 0.36;
+                const double bx = std::min((vc + 1) * sq_w - badge_size * 0.85,
+                                           8.0 * sq_w - badge_size);
+                const double by = std::max(vr * sq_h - badge_size * 0.15, 0.0);
+                const double alpha = sliding ? ease : 1.0;
+
+                cr->save();
+                cr->set_source_rgba(0.0, 0.0, 0.0, 0.28 * alpha);
+                cr->arc(bx + badge_size / 2.0, by + badge_size / 2.0 + sq_h * 0.02,
+                        badge_size * 0.48, 0.0, 2.0 * M_PI);
+                cr->fill();
+
+                const double scale = badge_size / std::max(surface->get_width(), surface->get_height());
+                const double draw_x = bx + (badge_size - surface->get_width() * scale) / 2.0;
+                const double draw_y = by + (badge_size - surface->get_height() * scale) / 2.0;
+                cr->translate(draw_x, draw_y);
+                cr->scale(scale, scale);
+                cr->set_source(surface, 0.0, 0.0);
+                cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_BEST);
+                if (alpha >= 1.0) cr->paint();
+                else cr->paint_with_alpha(alpha);
+                cr->restore();
+            }
         }
     }
 
