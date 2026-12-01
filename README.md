@@ -2,7 +2,7 @@
 
 A fast, lightweight chess analysis tool built with **GTK 4** and **Rust**.
 
-<img src="docs/images/shot_G_vs_J.png" alt="The Analyze tab: board with evaluation bar and best-move arrow, PGN and move list, engine cards, and the evaluation plot">
+<img src="docs/images/Gukesh_Javo.png" alt="The Analyze tab: board with evaluation bar and best-move arrow, PGN and move list, engine cards, and the evaluation plot">
 
 
 
