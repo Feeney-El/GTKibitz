@@ -2,12 +2,11 @@ build/
 build-release/
 dist/
 .cache
-/CMakeLists.txt
+
 src/logic/piece_location/location_lib/target/
 src/logic/engine_communicate/target
 .DS_Store
 compile_commands.json
-src/logic/piece_location/location_lib/Cargo.toml
 src/logic/piece_location/location_lib/Cargo.lock
 
 # Machine-specific engine paths; created by the app.
