@@ -1102,12 +1102,37 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
         cr->restore();
     }
 
+    // 1. Draw Background Board. The source is 1024px square; scaling it during every mouse-motion
+    //    frame costs tens of milliseconds in Windows Cairo. Cache it at the current device-pixel
+    //    size, then this is a 1:1 blit. The key changes only on resize, flip-independent layout changes,
+    //    or a monitor DPI change.
+    const int device_scale = get_scale_factor();
+    const int cached_w = std::max(1, static_cast<int>(std::lround(board_w * device_scale)));
+    const int cached_h = std::max(1, static_cast<int>(std::lround(board_h * device_scale)));
+    if (!m_scaled_board_surface || m_scaled_board_width != cached_w ||
+        m_scaled_board_height != cached_h || m_scaled_board_scale_factor != device_scale) {
+        auto cached = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, cached_w, cached_h);
+        auto cached_cr = Cairo::Context::create(cached);
+        cached_cr->scale(static_cast<double>(cached_w) / m_board_surface->get_width(),
+                         static_cast<double>(cached_h) / m_board_surface->get_height());
+        cached_cr->set_source(m_board_surface, 0, 0);
+        cairo_pattern_set_filter(cairo_get_source(cached_cr->cobj()), CAIRO_FILTER_BILINEAR);
+        cached_cr->paint();
+        m_scaled_board_surface = cached;
+        m_scaled_board_width = cached_w;
+        m_scaled_board_height = cached_h;
+        m_scaled_board_scale_factor = device_scale;
+    }
+    cr->save();
+    cr->translate(offset_x, offset_y);
+    cr->scale(1.0 / device_scale, 1.0 / device_scale);
+    cr->set_source(m_scaled_board_surface, 0, 0);
+    cr->paint();
+    cr->restore();
+
+    // Board-space coordinates below are expressed in the 1024px source board's units.
     cr->translate(offset_x, offset_y);
     cr->scale(scaled, scaled);
-    
-    // 1. Draw Background Board
-    cr->set_source(m_board_surface, 0, 0);
-    cr->paint();
     
     double sq_w = m_board_surface->get_width()  / 8.0;
     double sq_h = m_board_surface->get_height() / 8.0;
@@ -1212,7 +1237,7 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
             cr->translate(fading.vcol * sq_w, fading.vrow * sq_h);
             cr->scale(sq_w / surface->get_width(), sq_h / surface->get_height());
             cr->set_source(surface, 0, 0);
-            cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_BEST);
+            cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_BILINEAR);
             cr->paint_with_alpha(1.0 - ease);
             cr->restore();
         }
@@ -1248,7 +1273,7 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
                 cr->translate(vc * sq_w, vr * sq_h);
                 cr->scale(sq_w / surface->get_width(), sq_h / surface->get_height());
                 cr->set_source(surface, 0, 0);
-                cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_BEST);
+                cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_BILINEAR);
                 cr->paint();
                 cr->restore();
             }
@@ -1272,7 +1297,7 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
             cr->translate(interp_vcol * sq_w, interp_vrow * sq_h);
             cr->scale(sq_w / surface->get_width(), sq_h / surface->get_height());
             cr->set_source(surface, 0, 0);
-            cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_BEST);
+            cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_BILINEAR);
             cr->paint();
             cr->restore();
         }
@@ -1397,7 +1422,7 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
                 cr->translate(draw_x, draw_y);
                 cr->scale(scale, scale);
                 cr->set_source(surface, 0.0, 0.0);
-                cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_BEST);
+                cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_BILINEAR);
                 if (alpha >= 1.0) cr->paint();
                 else cr->paint_with_alpha(alpha);
                 cr->restore();

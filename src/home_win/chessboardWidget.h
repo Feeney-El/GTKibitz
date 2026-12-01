@@ -221,6 +221,12 @@ private:
 
     // Cairo Assets
     Cairo::RefPtr<Cairo::ImageSurface> m_board_surface;
+    // The board photograph is 1024px square. Rescaling it on every drag frame is the dominant
+    // Windows Cairo cost, so keep a device-pixel-sized copy and rebuild it only on resize/DPI change.
+    Cairo::RefPtr<Cairo::ImageSurface> m_scaled_board_surface;
+    int m_scaled_board_width = 0;
+    int m_scaled_board_height = 0;
+    int m_scaled_board_scale_factor = 0;
     std::map<std::string, Cairo::RefPtr<Cairo::ImageSurface>> m_pieces;
     // Which directory under static/piece those surfaces came from.
     std::string m_piece_set = "fresca";

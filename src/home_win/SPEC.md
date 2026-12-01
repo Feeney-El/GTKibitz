@@ -38,6 +38,11 @@ both paths at once.
 - **State updates immediately, only rendering interpolates.** `play_move()` writes the post-move FEN
   into the board state at once; the animation is purely a draw-position effect. Anything reading the
   position (highlight, next move, engine input) therefore always sees the final state, even mid-slide.
+- **Cache the scaled board photograph.** `static/board/wood4.png` is 1024×1024, but the widget draws it
+  at roughly 756×756 logical pixels. Rescaling that surface in every drag frame costs tens of
+  milliseconds in Windows Cairo, so `on_draw()` keeps a device-pixel-sized copy keyed by the current
+  board size and widget scale factor. Normal frames blit the cache; only resize/DPI changes rebuild it.
+  Piece surfaces use bilinear filtering rather than Cairo's much more expensive `CAIRO_FILTER_BEST`.
 - **A move clicks as it is played.** `play_move()` sounds it through `sound-player` right after the
   position is applied, before the glide starts, so the click lands with the piece. A capture is
   detected by counting the pieces in the placement field of the two FENs — fewer after the move —
