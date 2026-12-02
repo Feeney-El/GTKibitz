@@ -100,11 +100,17 @@ Side side_to_move_in(const std::string& fen) {
 }
 
 void paint_clock(Gtk::Label& label, const std::string& name, int64_t ms, bool active, bool low) {
-    label.set_text(name + "  " + format_clock_time(ms));
-    label.remove_css_class("play-clock-active");
-    label.remove_css_class("play-clock-low");
-    if (active) label.add_css_class("play-clock-active");
-    if (low) label.add_css_class("play-clock-low");
+    const std::string next_text = name + "  " + format_clock_time(ms);
+    if (label.get_text() != next_text) {
+        label.set_text(next_text);
+    }
+    const bool has_active = label.has_css_class("play-clock-active");
+    if (active && !has_active) label.add_css_class("play-clock-active");
+    else if (!active && has_active) label.remove_css_class("play-clock-active");
+
+    const bool has_low = label.has_css_class("play-clock-low");
+    if (low && !has_low) label.add_css_class("play-clock-low");
+    else if (!low && has_low) label.remove_css_class("play-clock-low");
 }
 } // namespace
 
@@ -325,8 +331,8 @@ void ChessboardTab::sync_clock_settings() {
     const ClockSetting black = clock_setting_for(Side::Black);
     m_clock_enabled = white.enabled && black.enabled;
     m_clock.reset(m_clock_enabled, white, black);
-    m_white_clock.set_visible(m_clock_enabled);
-    m_black_clock.set_visible(m_clock_enabled);
+    if (m_white_clock.get_visible() != m_clock_enabled) m_white_clock.set_visible(m_clock_enabled);
+    if (m_black_clock.get_visible() != m_clock_enabled) m_black_clock.set_visible(m_clock_enabled);
 }
 
 bool ChessboardTab::tick_clocks() {

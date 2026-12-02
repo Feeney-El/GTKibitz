@@ -1,14 +1,17 @@
 #pragma once
 
-#include <gtkmm/drawingarea.h>
-#include <gtkmm/gestureclick.h>
+#include <gtkmm/widget.h>
+#include <gtkmm/snapshot.h>
 #include <gtkmm/window.h>
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
 #include <gtkmm/label.h>
+#include <gdkmm/texture.h>
+#include <gdkmm/frameclock.h>
 #include <cairomm/cairomm.h>
 #include <sigc++/sigc++.h>
-#include <chrono>
+#include <array>
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <map>
@@ -24,9 +27,14 @@ struct BoardArrow {
     std::string uci_move;
     std::string color; // "#RRGGBB"
     int rank = 1;      // 1 = best move (full style); >= 2 = alternative line (thinner, more transparent)
+
+    bool operator==(const BoardArrow& other) const {
+        return uci_move == other.uci_move && color == other.color && rank == other.rank;
+    }
+    bool operator!=(const BoardArrow& other) const { return !(*this == other); }
 };
 
-class ChessboardWidget : public Gtk::DrawingArea {
+class ChessboardWidget : public Gtk::Widget {
 public:
     ChessboardWidget();
     virtual ~ChessboardWidget();
@@ -102,8 +110,8 @@ public:
     }
 
 protected:
-    // Drawing & interaction overrides
-    void on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height);
+    // GTK4 GPU scene-graph rendering & input handlers
+    void snapshot_vfunc(const Glib::RefPtr<Gtk::Snapshot>& snapshot) override;
     void on_mouse_clicked(int n_press, double x, double y);
     // Drag a piece to a square. A press that does not move is a click (on_mouse_clicked).
     void on_drag_begin(double x, double y);
@@ -113,6 +121,28 @@ protected:
     void on_drag_cancel(Gdk::EventSequence* sequence);
 
 private:
+    enum PieceId : uint8_t {
+        PieceWP = 0, PieceWR, PieceWN, PieceWB, PieceWQ, PieceWK,
+        PieceBP, PieceBR, PieceBN, PieceBB, PieceBQ, PieceBK,
+        PieceCount = 12,
+        PieceNone = 12
+    };
+    static PieceId piece_id_from_code(const std::string& code);
+
+    struct LegalTarget {
+        int row = -1;
+        int col = -1;
+        bool is_capture = false;
+    };
+
+    struct CoordGlyph {
+        Glib::RefPtr<Gdk::Texture> texture;
+        float rel_x = 0.0f;
+        float rel_y = 0.0f;
+        float width = 0.0f;
+        float height = 0.0f;
+    };
+
     void load_pieces();
     // Follows AppConfig when the set is changed from Setup > Appearance.
     void on_piece_set_changed();
@@ -122,13 +152,26 @@ private:
     void load_annotation_icons();
     // Re-derives both captured rows and the material lead from m_material_baseline and m_fen.
     void update_captured_pieces();
-    // File letters and rank numbers in the board's outer corners, following a flip.
-    void draw_coordinates(const Cairo::RefPtr<Cairo::Context>& cr, double sq_w, double sq_h) const;
+    void update_last_move_squares();
+    void update_legal_targets();
+
+    // Cached GPU texture builders — only invoked on resize, DPI change, or state mutation,
+    // never on per-frame drag or piece-slide ticks.
+    double surface_scale() const;
+    void ensure_size_caches(double board_w, double board_h, double tex_scale);
+    void rebuild_board_and_piece_textures(int board_dev_w, int board_dev_h, int sq_dev_w, int sq_dev_h);
+    void rebuild_coord_textures(double sq_w, double sq_h, double tex_scale);
+    void rebuild_legal_textures(int sq_dev_w, int sq_dev_h);
+    void ensure_strip_textures(double board_w, double tex_scale);
+    void ensure_arrows_texture(double board_w, double board_h, int board_dev_w, int board_dev_h);
+    void ensure_annotation_texture(double sq_w, double sq_h, double tex_scale);
+    void ensure_eval_label_texture(double tex_scale);
+
     // One row of small piece icons and, when this side is ahead, the material lead, right-aligned
     // to `board_right` so it reads outwards from the board like lichess's player bar.
     void draw_captured_row(const Cairo::RefPtr<Cairo::Context>& cr,
                            const std::vector<std::string>& pieces, int lead,
-                           double board_left, double board_right, double y_top);
+                           double board_left, double board_right, double y_top) const;
     // Draws a compact clock pill (and optional move-spent duration) at the left of a board edge
     // strip, returning the x coordinate past its right edge so captured pieces stay clear of it.
     double draw_clock_badge(const Cairo::RefPtr<Cairo::Context>& cr,
@@ -150,8 +193,8 @@ private:
     void select_square(int row, int col);
     bool play_selected_to(int row, int col, bool animate = true);
     std::string show_prom_alert();
-    bool on_animate();
-    bool on_eval_animate();
+    bool on_animate_tick(const Glib::RefPtr<Gdk::FrameClock>& frame_clock);
+    bool on_eval_animate_tick(const Glib::RefPtr<Gdk::FrameClock>& frame_clock);
 
     // Coordinate helpers
     std::string logical_to_algebraic(int row, int col) const;
@@ -165,12 +208,15 @@ private:
     // m_uci_move_list, so position_command() can always replay the full history.
     std::string m_start_fen;
     std::string m_board_state[8][8];
+    PieceId m_board_pieces[8][8];
     bool m_is_flipped = false;
     bool m_input_enabled = true;
     int m_select_row = -1;
     int m_select_col = -1;
     std::vector<std::string> m_valid_destinations;
+    std::vector<LegalTarget> m_legal_targets;
     std::vector<std::string> m_uci_move_list;
+    std::vector<std::pair<int, int>> m_last_move_squares;
 
     // Drag state: the square a drag started from, the pointer, and whether the piece is moving.
     int m_press_row = -1;
@@ -201,8 +247,8 @@ private:
     int m_evaluation = 0;
     // The bar glides toward m_evaluation rather than jumping to it.
     double m_shown_evaluation = 0.0;
-    bool m_eval_animating = false;
-    sigc::connection m_eval_anim_connection;
+    guint m_eval_tick_id = 0;
+    gint64 m_eval_last_us = 0;
 
     // Captured-piece rows. `by_white` holds the codes of the black pieces White took, and vice
     // versa; both are one icon per captured piece, highest value first. The lead is in pawns, from
@@ -219,15 +265,9 @@ private:
     std::string m_black_spent;
     bool m_clock_white_to_move = true;
 
-    // Cairo Assets
+    // Source assets (loaded once on startup or piece-set change)
     Cairo::RefPtr<Cairo::ImageSurface> m_board_surface;
-    // The board photograph is 1024px square. Rescaling it on every drag frame is the dominant
-    // Windows Cairo cost, so keep a device-pixel-sized copy and rebuild it only on resize/DPI change.
-    Cairo::RefPtr<Cairo::ImageSurface> m_scaled_board_surface;
-    int m_scaled_board_width = 0;
-    int m_scaled_board_height = 0;
-    int m_scaled_board_scale_factor = 0;
-    std::map<std::string, Cairo::RefPtr<Cairo::ImageSurface>> m_pieces;
+    std::array<Cairo::RefPtr<Cairo::ImageSurface>, PieceCount> m_piece_sources;
     // Which directory under static/piece those surfaces came from.
     std::string m_piece_set = "fresca";
     std::map<std::string, Cairo::RefPtr<Cairo::ImageSurface>> m_captured_pieces;
@@ -235,6 +275,35 @@ private:
     std::string m_annotation_square;
     MoveAnnotation m_annotation = MoveAnnotation::None;
     std::map<MoveAnnotation, Cairo::RefPtr<Cairo::ImageSurface>> m_annotation_icons;
+
+    // GPU-backed texture caches keyed by device pixel geometry & dirty flags.
+    // Rebuilt only on resize, DPI change, or content mutation — never on drag/animation frames.
+    int m_cached_board_dev_w = 0;
+    int m_cached_board_dev_h = 0;
+    int m_cached_sq_dev_w = 0;
+    int m_cached_sq_dev_h = 0;
+    double m_cached_tex_scale = 0.0;
+    bool m_pieces_dirty = true;
+    bool m_coords_dirty = true;
+    bool m_strips_dirty = true;
+    bool m_arrows_dirty = true;
+    bool m_annotation_dirty = true;
+    bool m_eval_label_dirty = true;
+
+    Glib::RefPtr<Gdk::Texture> m_board_texture;
+    std::array<Glib::RefPtr<Gdk::Texture>, PieceCount> m_piece_textures;
+    std::array<CoordGlyph, 16> m_coord_glyphs;
+    Glib::RefPtr<Gdk::Texture> m_legal_dot_texture;
+    Glib::RefPtr<Gdk::Texture> m_legal_capture_texture;
+    Glib::RefPtr<Gdk::Texture> m_top_strip_texture;
+    Glib::RefPtr<Gdk::Texture> m_bottom_strip_texture;
+    Glib::RefPtr<Gdk::Texture> m_arrows_texture;
+    Glib::RefPtr<Gdk::Texture> m_annotation_texture;
+    Glib::RefPtr<Gdk::Texture> m_eval_label_texture;
+    float m_eval_label_w = 0.0f;
+    float m_eval_label_h = 0.0f;
+
+    sigc::connection m_piece_set_connection;
 
     // Signal
     sigc::signal<void(const std::string&)> m_signal_move_played;
@@ -244,7 +313,7 @@ private:
     // stored first and the king last: the king renders on top where their paths
     // cross near the f/d file.
     struct AnimatedPiece {
-        std::string code;
+        PieceId id = PieceNone;
         int from_vrow = -1;
         int from_vcol = -1;
         int to_vrow   = -1;
@@ -253,16 +322,16 @@ private:
 
     // A piece that vanished between two positions: drawn at its old square while it fades out.
     struct FadingPiece {
-        std::string code;
+        PieceId id = PieceNone;
         int vrow = -1;
         int vcol = -1;
     };
 
-    // Animation state
+    // Animation state (driven by GTK FrameClock vsync tick callback)
     bool m_animating = false;
     double m_anim_progress = 0.0;
     std::vector<AnimatedPiece> m_anim_pieces;
     std::vector<FadingPiece> m_anim_fadings;
-    std::chrono::steady_clock::time_point m_anim_start;
-    sigc::connection m_anim_connection;
+    gint64 m_anim_start_us = 0;
+    guint m_anim_tick_id = 0;
 };

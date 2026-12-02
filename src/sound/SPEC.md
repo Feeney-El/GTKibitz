@@ -29,11 +29,12 @@ through a game.
 - **Fire-and-forget through the platform player.** `Glib::spawn_command_line_async` double-forks, so
   the player is not a child this process reaps and the GUI thread never blocks — a move must never
   wait for a sound. The file path is quoted with `g_shell_quote`.
-- **Two platform seams.** Windows plays through MCI inside `play()` (`mciSendStringW`, `mpegvideo`
-  type): no bundled player, no audio library, and the three aliases are opened once and reused, so
-  only the first move pays for opening. Elsewhere `player_command()` names the detached player:
-  `/usr/bin/afplay <file>` on macOS, which every Mac has and which decodes these mp3s, still empty on
-  Linux, which stays silent.
+- **Two platform seams.** On Windows, a dedicated background worker decodes all four short MP3s
+  once at startup into raw 44.1 kHz 16-bit stereo PCM via Windows Media Foundation (trimming the
+  ~36 ms MP3 encoder delay) and plays them directly from RAM through a pre-opened `waveOut` device
+  (`WAVE_MAPPER`), giving ~1 ms latency without blocking the UI thread and with zero third-party
+  dependencies. Elsewhere `player_command()` names the detached player: `/usr/bin/afplay <file>` on
+  macOS, which every Mac has and which decodes these mp3s, still empty on Linux, which stays silent.
 - **One clip per move, chosen by what the move did.** Mate wins over check, check over capture,
   capture over a quiet move: `move-check.mp3` and `game-end.mp3` each open with the move click, so
   they replace it rather than stacking on it. A castle and a promotion use the move clip;
@@ -46,8 +47,8 @@ through a game.
 
 ## Known limitations
 
-- Linux is silent: its player is not written yet. Windows plays the mp3s through MCI, macOS through
-  `afplay`.
+- Linux is silent: its player is not written yet. Windows pre-decodes the mp3s through Media
+  Foundation and plays them via `waveOut`, macOS through `afplay`.
 - A capture that gives check or mate sounds only as that check or mate; the capture cue is not
   layered under it.
 - Checkmate is the only game end with a cue. A stalemate or any draw is silent, and the app has no

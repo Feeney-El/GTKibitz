@@ -38,11 +38,17 @@ both paths at once.
 - **State updates immediately, only rendering interpolates.** `play_move()` writes the post-move FEN
   into the board state at once; the animation is purely a draw-position effect. Anything reading the
   position (highlight, next move, engine input) therefore always sees the final state, even mid-slide.
-- **Cache the scaled board photograph.** `static/board/wood4.png` is 1024×1024, but the widget draws it
-  at roughly 756×756 logical pixels. Rescaling that surface in every drag frame costs tens of
-  milliseconds in Windows Cairo, so `on_draw()` keeps a device-pixel-sized copy keyed by the current
-  board size and widget scale factor. Normal frames blit the cache; only resize/DPI changes rebuild it.
-  Piece surfaces use bilinear filtering rather than Cairo's much more expensive `CAIRO_FILTER_BEST`.
+- **GPU scene-graph rendering with device-pixel texture caches.** `ChessboardWidget` subclasses
+  `Gtk::Widget` directly and overrides `snapshot_vfunc()` rather than redrawing a full-widget
+  `Gtk::DrawingArea` Cairo surface on every frame. The board photograph (`static/board/wood4.png`),
+  all twelve piece SVGs (loaded once at 256×256 and downscaled to exact integer device-pixel square
+  size), the sixteen coordinate labels, legal-move markers, top/bottom strips, suggestion arrows,
+  move annotation badge, and evaluation score label are cached as `Gdk::Texture`s and rebuilt only
+  when geometry, DPI, flip state, piece set, or that specific layer's content changes. Square
+  highlights and the evaluation bar are emitted directly as `Gtk::Snapshot` colour nodes. During
+  pointer drags and piece glides, each frame performs zero Cairo rasterization and zero texture
+  uploads — emitting only GPU textured/coloured quads (and hitting 1:1 unscaled blits if GTK falls
+  back to `GskCairoRenderer`).
 - **A move clicks as it is played.** `play_move()` sounds it through `sound-player` right after the
   position is applied, before the glide starts, so the click lands with the piece. A capture is
   detected by counting the pieces in the placement field of the two FENs — fewer after the move —
@@ -53,9 +59,10 @@ both paths at once.
   Both tabs embed this widget and every move reaches this one call, so the Play tab's engine reply and
   a move played on the Analyze board click without any wiring of their own; Analyze's *stepping* is
   the exception (a `set_fen` glide with no move known) and sounds from the tab instead.
-- **One move, one clock, 200 ms.** A 16 ms GLib timeout drives progress from a `steady_clock` start
-  (elapsed time, not frame count), with smoothstep easing. Because progress is shared, a move that
-  relocates two pieces still takes 200 ms — the tempo never depends on how many pieces moved.
+- **One move, one clock, 200 ms.** `add_tick_callback()` drives progress from the compositor's
+  `Gdk::FrameClock` (`get_frame_time()`) with smoothstep easing, staying locked to display vsync on
+  both 60 Hz and high-refresh-rate screens. Because progress is shared, a move that relocates two
+  pieces still takes 200 ms — the tempo never depends on how many pieces moved.
 - **A position can also glide in from an arbitrary previous position.** `set_fen(fen, keep_evaluation,
   animate)` is used by Analyze when the move list or the plot selects another ply. No move is known
   there (the user may jump many plies), so the widget plans the transition with chessground's

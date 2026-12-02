@@ -10,6 +10,9 @@ class SoundPlayer {
 public:
     static SoundPlayer& instance();
 
+    // Starts pre-decoding the clips on a background thread so the very first move has zero delay.
+    void warmup();
+
     // One move: a checkmate outranks a check, which outranks a capture, which outranks a quiet move.
     // Only one clip plays per move — move-check and game-end already open with the move click, so
     // layering them on the move or capture clip would just put two clicks in the same instant.

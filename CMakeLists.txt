@@ -133,7 +133,7 @@ target_link_libraries(GtkmmApp PRIVATE
     ${RUST_ENGINE_LIB}
 )
 
-# Rust std and the Windows-specific code (winsock, MCI sound) need these
+# Rust std and the Windows-specific code (winsock, Media Foundation + waveOut sound) need these
 # system libraries; they only exist on Windows.
 if(WIN32)
     target_link_libraries(GtkmmApp PRIVATE
@@ -141,6 +141,10 @@ if(WIN32)
         ntdll
         userenv
         winmm
+        mfplat
+        mfreadwrite
+        mfuuid
+        ole32
     )
 endif()
 

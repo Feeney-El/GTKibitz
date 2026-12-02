@@ -1,27 +1,30 @@
 #define _USE_MATH_DEFINES
 #include "chessboardWidget.h"
-#include "castling.h"         // rook squares of a castling move
+#include "castling.h"       // rook squares of a castling move
 #include "chess_logic_rs.h" // Rust FFI bindings
 #include "color_utils.h"
 #include "src/config/app_config.h"
 #include "src/sound/sound_player.h"
 
+#include <gtk/gtk.h>
 #include <cairomm/surface.h>
+#include <gdkmm/memorytexture.h>
+#include <gdkmm/pixbuf.h>
+#include <gdkmm/surface.h>
+#include <gdkmm/texture.h>
+#include <glibmm/bytes.h>
+#include <glibmm/main.h>
 #include <gtkmm/gesturedrag.h>
+#include <gtkmm/native.h>
+
+#include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <exception>
-#include <gdkmm/pixbuf.h>
-#include <gdkmm/texture.h>
-#include <glibmm/main.h>
 #include <iostream>
 #include <sstream>
-
-#include <cmath>
-
-#include <algorithm>
-#include <array>
 #include <string>
 #include <vector>
 
@@ -34,6 +37,8 @@ constexpr double kDragThreshold = 4.0;
 // and the captured-piece rows always do; it is reserved even with nothing to show, so the board does
 // not change size when the first piece is captured.
 constexpr double kBoardEdgeStrip = 22.0;
+constexpr double kStripLogicalHeight = 20.0;
+constexpr double kStripPadTop = 3.0;
 // Captured pieces stay character-sized, as on lichess, and hug the board's top and bottom edges.
 constexpr double kCapturedIconSize = 14.0;
 constexpr double kCapturedBadgeGap = 5.0;
@@ -42,16 +47,101 @@ constexpr double kCapturedEdgeGap = 4.0;
 // its advance, and right at the edge the last digit of `+12` was cut in half.
 constexpr double kCapturedRightMargin = 8.0;
 
+// Piece SVGs are rasterized once at 256 px into memory surfaces, then downscaled to the exact
+// device-pixel square size on resize/DPI change so pieces stay razor-sharp even on HiDPI screens
+// without re-parsing SVGs during window resize.
+constexpr int kPieceSourceSize = 256;
+constexpr int kIconSourceSize = 64;
+
+constexpr double kMoveAnimDurationSec = 0.20;
+// Frame-rate-independent exponential smoothing rate matching ~0.2 per 16 ms frame (~160 ms settle).
+constexpr double kEvalEaseRate = 14.0;
+
 // The position both a new board and the captured rows start from.
 constexpr const char* kStartFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
 // The piece set the app ships with, and what an unusable choice in config.json falls back to.
 constexpr const char* kFallbackPieceSet = "fresca";
 
-// One piece SVG rasterized at 64 px. Empty when it will not load, which is reported here.
-Cairo::RefPtr<Cairo::ImageSurface> load_piece_surface(const std::string& path) {
+constexpr std::array<const char*, 12> kPieceNames = {
+    "wP", "wR", "wN", "wB", "wQ", "wK",
+    "bP", "bR", "bN", "bB", "bQ", "bK",
+};
+
+// Zero-copy bridge from a Cairo::ImageSurface to a Gdk::MemoryTexture. The GBytes holds a
+// reference to the underlying cairo_surface_t until GSK releases the texture.
+Glib::RefPtr<Gdk::Texture> surface_to_texture(const Cairo::RefPtr<Cairo::ImageSurface>& surface,
+                                              bool opaque = false) {
+    if (!surface) return {};
+    surface->flush();
+    const int w = surface->get_width();
+    const int h = surface->get_height();
+    const int stride = surface->get_stride();
+    if (w <= 0 || h <= 0 || stride <= 0) return {};
+
+    cairo_surface_t* raw = cairo_surface_reference(surface->cobj());
+    GBytes* gbytes = g_bytes_new_with_free_func(
+        surface->get_data(),
+        static_cast<gsize>(stride) * static_cast<gsize>(h),
+        reinterpret_cast<GDestroyNotify>(cairo_surface_destroy),
+        raw);
+    auto bytes = Glib::wrap(gbytes, false);
+
+#if G_BYTE_ORDER == G_LITTLE_ENDIAN
+#if GTK_CHECK_VERSION(4, 14, 0)
+    const auto format = opaque ? Gdk::MemoryTexture::Format::B8G8R8X8
+                               : Gdk::MemoryTexture::Format::B8G8R8A8_PREMULTIPLIED;
+#else
+    (void)opaque;
+    const auto format = Gdk::MemoryTexture::Format::B8G8R8A8_PREMULTIPLIED;
+#endif
+#else
+#if GTK_CHECK_VERSION(4, 14, 0)
+    const auto format = opaque ? Gdk::MemoryTexture::Format::X8R8G8B8
+                               : Gdk::MemoryTexture::Format::A8R8G8B8_PREMULTIPLIED;
+#else
+    (void)opaque;
+    const auto format = Gdk::MemoryTexture::Format::A8R8G8B8_PREMULTIPLIED;
+#endif
+#endif
+    return Gdk::MemoryTexture::create(w, h, format, bytes, static_cast<gsize>(stride));
+}
+
+void append_texture_exact(const Glib::RefPtr<Gtk::Snapshot>& snapshot,
+                          const Glib::RefPtr<Gdk::Texture>& texture,
+                          float x, float y, float w, float h) {
+    if (!texture || w <= 0.0f || h <= 0.0f) return;
+    const graphene_rect_t bounds = GRAPHENE_RECT_INIT(x, y, w, h);
+    gtk_snapshot_append_texture(snapshot->gobj(), texture->gobj(), &bounds);
+}
+
+void append_texture_linear(const Glib::RefPtr<Gtk::Snapshot>& snapshot,
+                           const Glib::RefPtr<Gdk::Texture>& texture,
+                           float x, float y, float w, float h) {
+    if (!texture || w <= 0.0f || h <= 0.0f) return;
+    const graphene_rect_t bounds = GRAPHENE_RECT_INIT(x, y, w, h);
+#if GTK_CHECK_VERSION(4, 10, 0)
+    gtk_snapshot_append_scaled_texture(snapshot->gobj(), texture->gobj(),
+                                       GSK_SCALING_FILTER_LINEAR, &bounds);
+#else
+    gtk_snapshot_append_texture(snapshot->gobj(), texture->gobj(), &bounds);
+#endif
+}
+
+void append_color_rect(const Glib::RefPtr<Gtk::Snapshot>& snapshot,
+                       float r, float g, float b, float a,
+                       float x, float y, float w, float h) {
+    if (w <= 0.0f || h <= 0.0f) return;
+    const GdkRGBA rgba{r, g, b, a};
+    const graphene_rect_t bounds = GRAPHENE_RECT_INIT(x, y, w, h);
+    gtk_snapshot_append_color(snapshot->gobj(), &rgba, &bounds);
+}
+
+// One piece SVG/PNG rasterized at `size` px. Empty when it will not load, which is reported here.
+Cairo::RefPtr<Cairo::ImageSurface> load_piece_surface(const std::string& path,
+                                                      int size = kIconSourceSize) {
     try {
-        auto pixbuf = Gdk::Pixbuf::create_from_file(path, 64, 64, true);
+        auto pixbuf = Gdk::Pixbuf::create_from_file(path, size, size, true);
         auto texture = Gdk::Texture::create_for_pixbuf(pixbuf);
         auto surface = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32,
                                                    texture->get_width(), texture->get_height());
@@ -66,11 +156,12 @@ Cairo::RefPtr<Cairo::ImageSurface> load_piece_surface(const std::string& path) {
 
 // One piece from a set folder. The sets ship as SVG; a hand-made one may be PNG, so both are tried.
 Cairo::RefPtr<Cairo::ImageSurface> load_piece_from_set(const std::string& directory,
-                                                       const std::string& name) {
+                                                       const std::string& name,
+                                                       int size) {
     for (const char* extension : {".svg", ".png"}) {
         const std::string path = directory + name + extension;
         if (!g_file_test(path.c_str(), G_FILE_TEST_EXISTS)) continue;
-        if (auto surface = load_piece_surface(path)) return surface;
+        if (auto surface = load_piece_surface(path, size)) return surface;
     }
     return {};
 }
@@ -210,9 +301,30 @@ void captured_pieces(const std::string& baseline_fen, const std::string& fen,
         lead += capturer == 0 ? value : -value;
     }
 }
+} // namespace
+
+ChessboardWidget::PieceId ChessboardWidget::piece_id_from_code(const std::string& code) {
+    if (code.size() != 2) return PieceNone;
+    const bool white = (code[0] == 'w' || code[0] == 'W');
+    const bool black = (code[0] == 'b' || code[0] == 'B');
+    if (!white && !black) return PieceNone;
+    const int base = white ? 0 : 6;
+    switch (std::toupper(static_cast<unsigned char>(code[1]))) {
+    case 'P': return static_cast<PieceId>(base + 0);
+    case 'R': return static_cast<PieceId>(base + 1);
+    case 'N': return static_cast<PieceId>(base + 2);
+    case 'B': return static_cast<PieceId>(base + 3);
+    case 'Q': return static_cast<PieceId>(base + 4);
+    case 'K': return static_cast<PieceId>(base + 5);
+    default: return PieceNone;
+    }
 }
 
 ChessboardWidget::ChessboardWidget() {
+    for (auto& row : m_board_pieces) {
+        for (auto& cell : row) cell = PieceNone;
+    }
+
     set_hexpand(true);
     set_vexpand(true);
     set_size_request(300, 300);
@@ -224,23 +336,21 @@ ChessboardWidget::ChessboardWidget() {
         std::cerr << "Failed to load board background: " << ex.what() << std::endl;
     }
 
-    // 2. Load 512x512 Crisp SVG Pieces, and the companion set for the captured rows
+    // 2. Load 256x256 Crisp SVG Piece Sources, and the companion set for the captured rows
     m_piece_set = AppConfig::instance().piece_set();
     load_pieces();
     load_captured_pieces();
     load_annotation_icons();
+    SoundPlayer::instance().warmup();
     // Setup > Appearance writes the choice to AppConfig; every open board picks it up from here.
-    AppConfig::instance().signal_piece_set_changed().connect(
+    m_piece_set_connection = AppConfig::instance().signal_piece_set_changed().connect(
         sigc::mem_fun(*this, &ChessboardWidget::on_piece_set_changed));
 
     // 3. Set Default Starting Position — and the baseline the captured-piece rows count from
     m_material_baseline = kStartFen;
     set_fen(m_material_baseline);
 
-    // 4. Setup Draw Callback
-    set_draw_func(sigc::mem_fun(*this, &ChessboardWidget::on_draw));
-
-    // 5. Setup Mouse Gesture: a press that moves is a drag, anything else is a click.
+    // 4. Setup Mouse Gesture: a press that moves is a drag, anything else is a click.
     auto drag_gesture = Gtk::GestureDrag::create();
     drag_gesture->signal_drag_begin().connect(sigc::mem_fun(*this, &ChessboardWidget::on_drag_begin));
     drag_gesture->signal_drag_update().connect(sigc::mem_fun(*this, &ChessboardWidget::on_drag_update));
@@ -250,37 +360,40 @@ ChessboardWidget::ChessboardWidget() {
 }
 
 ChessboardWidget::~ChessboardWidget() {
+    m_piece_set_connection.disconnect();
     cancel_animation();
-    m_eval_anim_connection.disconnect();
+    if (m_eval_tick_id != 0) {
+        remove_tick_callback(m_eval_tick_id);
+        m_eval_tick_id = 0;
+    }
 }
 
 void ChessboardWidget::load_pieces() {
-    const std::vector<std::string> names ={
-        "wP", "wR", "wN", "wB", "wQ", "wK",
-        "bP", "bR", "bN", "bB", "bQ", "bK",
-    };
-
-    auto load = [&names](const std::string& set) {
-        std::map<std::string, Cairo::RefPtr<Cairo::ImageSurface>> pieces;
+    auto load = [](const std::string& set) {
+        std::array<Cairo::RefPtr<Cairo::ImageSurface>, PieceCount> pieces;
+        size_t loaded = 0;
         const std::string directory = "static/piece/" + set + "/";
-        for (const auto& piece_name : names) {
-            if (auto surface = load_piece_from_set(directory, piece_name)) {
-                pieces[piece_name] = surface;
+        for (size_t i = 0; i < PieceCount; ++i) {
+            if (auto surface = load_piece_from_set(directory, kPieceNames[i], kPieceSourceSize)) {
+                pieces[i] = std::move(surface);
+                ++loaded;
             }
         }
-        return pieces;
+        return std::make_pair(std::move(pieces), loaded);
     };
 
-    auto pieces = load(m_piece_set);
+    auto [pieces, loaded] = load(m_piece_set);
     // A set that a hand-edited config.json names but the folder no longer holds would leave an
     // empty board, so anything short of all twelve files falls back to the shipped set.
-    if (pieces.size() != names.size() && m_piece_set != kFallbackPieceSet) {
+    if (loaded != PieceCount && m_piece_set != kFallbackPieceSet) {
         std::cerr << "Piece set '" << m_piece_set << "' is incomplete; using " << kFallbackPieceSet
                   << "." << std::endl;
         m_piece_set = kFallbackPieceSet;
-        pieces = load(m_piece_set);
+        std::tie(pieces, loaded) = load(m_piece_set);
     }
-    m_pieces = std::move(pieces);
+    m_piece_sources = std::move(pieces);
+    m_pieces_dirty = true;
+    if (!m_arrows.empty()) m_arrows_dirty = true;
 }
 
 void ChessboardWidget::load_annotation_icons() {
@@ -295,8 +408,7 @@ void ChessboardWidget::load_annotation_icons() {
     for (MoveAnnotation ann : kTypes) {
         const char* path = move_annotation_icon_path(ann);
         if (!path) continue;
-        // load_piece_surface uses Gdk::Pixbuf -> Gdk::Texture -> Cairo::ImageSurface so both SVG and PNG load cleanly.
-        if (auto surface = load_piece_surface(path);
+        if (auto surface = load_piece_surface(path, kIconSourceSize);
             surface && surface->get_width() > 0 && surface->get_height() > 0) {
             m_annotation_icons[ann] = surface;
         }
@@ -305,6 +417,7 @@ void ChessboardWidget::load_annotation_icons() {
 
 void ChessboardWidget::set_move_annotation(const std::string& dest_square, MoveAnnotation annotation) {
     if (m_annotation_square == dest_square && m_annotation == annotation) return;
+    if (m_annotation != annotation) m_annotation_dirty = true;
     m_annotation_square = dest_square;
     m_annotation = annotation;
     queue_draw();
@@ -314,6 +427,8 @@ void ChessboardWidget::clear_move_annotation() {
     if (m_annotation == MoveAnnotation::None && m_annotation_square.empty()) return;
     m_annotation_square.clear();
     m_annotation = MoveAnnotation::None;
+    m_annotation_dirty = true;
+    m_annotation_texture.reset();
     queue_draw();
 }
 
@@ -329,13 +444,9 @@ void ChessboardWidget::on_piece_set_changed() {
 }
 
 void ChessboardWidget::load_captured_pieces() {
-    const std::vector<std::string> names = {
-        "wP", "wR", "wN", "wB", "wQ", "wK",
-        "bP", "bR", "bN", "bB", "bQ", "bK",
-    };
-
-    for (const auto& piece_name : names) {
-        auto surface = load_piece_surface("static/piece/companion/" + piece_name + ".svg");
+    for (const char* piece_name : kPieceNames) {
+        auto surface = load_piece_surface(
+            std::string("static/piece/companion/") + piece_name + ".svg", kIconSourceSize);
         if (!surface) continue;
         m_captured_pieces[piece_name] = surface;
 
@@ -357,8 +468,54 @@ void ChessboardWidget::load_captured_pieces() {
 }
 
 void ChessboardWidget::update_captured_pieces() {
-    captured_pieces(m_material_baseline, m_fen,
-                    m_captured_by_white, m_captured_by_black, m_material_lead);
+    std::vector<std::string> by_white;
+    std::vector<std::string> by_black;
+    int lead = 0;
+    captured_pieces(m_material_baseline, m_fen, by_white, by_black, lead);
+    if (by_white != m_captured_by_white || by_black != m_captured_by_black || lead != m_material_lead) {
+        m_captured_by_white = std::move(by_white);
+        m_captured_by_black = std::move(by_black);
+        m_material_lead = lead;
+        m_strips_dirty = true;
+    }
+}
+
+void ChessboardWidget::update_last_move_squares() {
+    m_last_move_squares.clear();
+    if (m_uci_move_list.empty()) return;
+    const std::string& last = m_uci_move_list.back();
+    if (last.length() < 4) return;
+
+    auto [fr, fc] = algebraic_to_logical(last.substr(0, 2));
+    auto [tr, tc] = algebraic_to_logical(last.substr(2, 2));
+    if (fr >= 0 && fr < 8 && fc >= 0 && fc < 8) m_last_move_squares.push_back({fr, fc});
+    if (tr >= 0 && tr < 8 && tc >= 0 && tc < 8) {
+        m_last_move_squares.push_back({tr, tc});
+        if (auto rook = castling_rook_squares(m_board_state[tr][tc], {fr, fc}, {tr, tc})) {
+            m_last_move_squares.push_back(rook->from);
+            m_last_move_squares.push_back(rook->to);
+        }
+    }
+}
+
+void ChessboardWidget::update_legal_targets() {
+    m_legal_targets.clear();
+    m_legal_targets.reserve(m_valid_destinations.size());
+    for (const auto& dest : m_valid_destinations) {
+        auto [dr, dc] = algebraic_to_logical(dest);
+        if (dr < 0 || dr > 7 || dc < 0 || dc > 7) continue;
+        // Deduplicate promotion targets (same destination square with q/r/b/n suffix).
+        bool duplicate = false;
+        for (const auto& existing : m_legal_targets) {
+            if (existing.row == dr && existing.col == dc) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate) continue;
+        const bool is_capture = m_board_pieces[dr][dc] != PieceNone;
+        m_legal_targets.push_back(LegalTarget{dr, dc, is_capture});
+    }
 }
 
 void ChessboardWidget::set_material_baseline(const std::string& fen) {
@@ -380,6 +537,7 @@ void ChessboardWidget::set_clock_display(const std::string& white_clock, const s
     m_black_clock = black_clock;
     m_black_spent = black_spent;
     m_clock_white_to_move = white_to_move;
+    m_strips_dirty = true;
     queue_draw();
 }
 
@@ -388,10 +546,9 @@ void ChessboardWidget::clear_clock_display() {
 }
 
 bool ChessboardWidget::set_fen(const std::string& fen, bool keep_evaluation, bool animate) {
-    // Validate first: the Rust side aborts the process on a FEN it cannot parse,
-    // so an unreadable one must never be stored or reach generate_valid_move.
-    std::vector<uint8_t> probe(128);
-    if (get_board_array(fen.c_str(), probe.data(), probe.size()) != 0) {
+    // Validate and decode in one Rust FFI call: the Rust side aborts on an unreadable FEN.
+    std::string decoded[8][8];
+    if (!decode_fen_board(fen, decoded)) {
         return false;
     }
 
@@ -410,10 +567,18 @@ bool ChessboardWidget::set_fen(const std::string& fen, bool keep_evaluation, boo
     // This is the root of a new move history: every move from here is replayed to the
     // engine so it sees repetitions, not just the final position.
     m_start_fen = fen;
-    update_board_from_fen();
+    for (int r = 0; r < 8; ++r) {
+        for (int c = 0; c < 8; ++c) {
+            m_board_state[r][c] = std::move(decoded[r][c]);
+            m_board_pieces[r][c] = piece_id_from_code(m_board_state[r][c]);
+        }
+    }
+    update_captured_pieces();
     clear_selection();
     // A new position has no last move: drop the previous one's highlight.
     m_uci_move_list.clear();
+    update_last_move_squares();
+    if (!m_arrows.empty()) m_arrows_dirty = true;
     if (!keep_evaluation) clear_evaluation();
 
     if (animate) {
@@ -431,69 +596,115 @@ std::string ChessboardWidget::position_command() const {
 
 void ChessboardWidget::board_layout(int width, int height, double& offset_x, double& offset_y, double& scaled) const {
     const double reserved = m_eval_bar_visible ? kEvalBarWidth + kEvalBarGap : 0.0;
-    const double board_w = m_board_surface->get_width();
-    const double board_h = m_board_surface->get_height();
+    const double src_w = m_board_surface->get_width();
+    const double src_h = m_board_surface->get_height();
 
     // The strips above and below the board hold the captured pieces, and the evaluation label when
     // the bar is shown, so they are always part of the layout.
-    scaled = std::max(0.0, std::min((width - reserved) / board_w, (height - 2.0 * kBoardEdgeStrip) / board_h));
-    offset_x = (width - (board_w * scaled + reserved)) / 2.0;
-    offset_y = (height - board_h * scaled) / 2.0;
+    const double raw_scaled = std::max(0.0, std::min((width - reserved) / src_w,
+                                                     (height - 2.0 * kBoardEdgeStrip) / src_h));
+    if (raw_scaled <= 0.0) {
+        scaled = 0.0;
+        offset_x = 0.0;
+        offset_y = 0.0;
+        return;
+    }
+
+    // Snap each square to an exact integer device-pixel size and snap the board origin to exact
+    // device pixels. Every static texture (board, 32 pieces, legal dots, arrows) then maps 1:1 to
+    // device pixels — crisper on GPU and avoiding costly per-pixel resampling in Cairo fallback.
+    const double tex_scale = surface_scale();
+    const double sq_dev = std::max(1.0, std::floor((src_w * raw_scaled * tex_scale) / 8.0));
+    const double snapped_board_w = (sq_dev * 8.0) / tex_scale;
+    scaled = snapped_board_w / src_w;
+
+    const double raw_ox = (width - (src_w * scaled + reserved)) / 2.0;
+    const double raw_oy = (height - src_h * scaled) / 2.0;
+    offset_x = std::floor(raw_ox * tex_scale) / tex_scale;
+    offset_y = std::floor(raw_oy * tex_scale) / tex_scale;
 }
 
 void ChessboardWidget::set_evaluation_bar_visible(bool visible) {
+    if (m_eval_bar_visible == visible) return;
     m_eval_bar_visible = visible;
     queue_draw();
 }
 
 void ChessboardWidget::set_evaluation(int white_centipawns, bool mate, int mate_moves) {
+    const bool label_changed = !m_has_evaluation || m_evaluation != white_centipawns ||
+                               m_eval_mate != mate || m_eval_mate_moves != mate_moves;
+    if (!label_changed) return;
+
     m_evaluation = white_centipawns;
     m_eval_mate = mate;
     m_eval_mate_moves = mate_moves;
     m_has_evaluation = true;
-    if (!m_eval_animating) {
-        m_eval_animating = true;
-        m_eval_anim_connection = Glib::signal_timeout().connect(
-            sigc::mem_fun(*this, &ChessboardWidget::on_eval_animate), 16);
+    m_eval_label_dirty = true;
+
+    if (!get_mapped()) {
+        m_shown_evaluation = m_evaluation;
+    } else if (m_eval_tick_id == 0) {
+        m_eval_last_us = 0;
+        m_eval_tick_id = add_tick_callback(
+            sigc::mem_fun(*this, &ChessboardWidget::on_eval_animate_tick));
     }
     queue_draw();
 }
 
 void ChessboardWidget::set_arrows(const std::vector<BoardArrow>& arrows) {
+    if (m_arrows == arrows) return;
     m_arrows = arrows;
+    m_arrows_dirty = true;
+    if (m_arrows.empty()) m_arrows_texture.reset();
     queue_draw();
 }
 
 void ChessboardWidget::set_arrow(const std::string& uci_move, const std::string& color) {
-    m_arrows = {BoardArrow{uci_move, color}};
-    queue_draw();
+    set_arrows({BoardArrow{uci_move, color}});
 }
 
 void ChessboardWidget::clear_arrow() {
+    if (m_arrows.empty()) return;
     m_arrows.clear();
+    m_arrows_dirty = true;
+    m_arrows_texture.reset();
     queue_draw();
 }
 
 void ChessboardWidget::clear_evaluation() {
-    m_eval_anim_connection.disconnect();
-    m_eval_animating = false;
+    if (m_eval_tick_id != 0) {
+        remove_tick_callback(m_eval_tick_id);
+        m_eval_tick_id = 0;
+    }
+    m_eval_last_us = 0;
+    const bool changed = m_has_evaluation || m_evaluation != 0 || m_eval_mate || m_shown_evaluation != 0.0;
     m_evaluation = 0;
     m_eval_mate = false;
     m_eval_mate_moves = 0;
     m_shown_evaluation = 0.0;
     m_has_evaluation = false;
-    queue_draw();
+    m_eval_label_dirty = true;
+    m_eval_label_texture.reset();
+    if (changed) queue_draw();
 }
 
-bool ChessboardWidget::on_eval_animate() {
+bool ChessboardWidget::on_eval_animate_tick(const Glib::RefPtr<Gdk::FrameClock>& frame_clock) {
+    const gint64 now_us = frame_clock ? frame_clock->get_frame_time() : 0;
+    double dt = 1.0 / 60.0;
+    if (m_eval_last_us > 0 && now_us > m_eval_last_us) {
+        dt = std::clamp((now_us - m_eval_last_us) / 1e6, 0.0, 0.05);
+    }
+    m_eval_last_us = now_us;
+
     const double diff = m_evaluation - m_shown_evaluation;
     if (std::abs(diff) < 0.5) {
         m_shown_evaluation = m_evaluation;
-        m_eval_animating = false;
+        m_eval_tick_id = 0;
         queue_draw();
         return false;
     }
-    m_shown_evaluation += diff * 0.2;
+    const double factor = 1.0 - std::exp(-dt * kEvalEaseRate);
+    m_shown_evaluation += diff * factor;
     queue_draw();
     return true;
 }
@@ -501,11 +712,14 @@ bool ChessboardWidget::on_eval_animate() {
 void ChessboardWidget::flip_board() {
     m_is_flipped = !m_is_flipped;
     clear_selection();
+    m_coords_dirty = true;
+    m_strips_dirty = true;
+    if (!m_arrows.empty()) m_arrows_dirty = true;
     queue_draw();
-    
 }
 
 void ChessboardWidget::set_input_enabled(bool enabled) {
+    if (m_input_enabled == enabled) return;
     m_input_enabled = enabled;
     if (!enabled) clear_selection();
     queue_draw();
@@ -515,6 +729,7 @@ void ChessboardWidget::clear_selection() {
     m_select_col = -1;
     m_select_row = -1;
     m_valid_destinations.clear();
+    m_legal_targets.clear();
 }
 
 bool ChessboardWidget::play_move(const std::string& uci_move, bool animate) {
@@ -548,13 +763,16 @@ bool ChessboardWidget::play_move(const std::string& uci_move, bool animate) {
         // The evaluation is kept: the bar glides from the last score to the next one when it arrives.
 
         update_board_from_fen();
+        update_last_move_squares();
         clear_selection();
+        if (!m_arrows.empty()) m_arrows_dirty = true;
 
         // A click lands with the piece, so it goes before the glide starts rather than with it.
         SoundPlayer::instance().play_move(captured, check_state == 1, check_state == 2);
 
         // Start the animation: the moving piece, plus the rook when castling
-        if (animate && moving_piece.length() == 2) {
+        const PieceId moving_id = piece_id_from_code(moving_piece);
+        if (animate && moving_id != PieceNone) {
             std::string to_sq = uci_move.substr(2, 2);
             auto [to_row, to_col] = algebraic_to_logical(to_sq);
             if (from_row >= 0 && from_row < 8 && from_col >= 0 && from_col < 8 &&
@@ -567,17 +785,18 @@ bool ChessboardWidget::play_move(const std::string& uci_move, bool animate) {
                 // its UCI string names just the king — the rook's squares have to
                 // be derived. It goes in first so the king is drawn on top of it.
                 if (auto rook = castling_rook_squares(moving_piece, {from_row, from_col},
-                                                     {to_row, to_col})) {
+                                                      {to_row, to_col})) {
                     const std::string& rook_piece = old_state[rook->from.first][rook->from.second];
-                    if (rook_piece.length() == 2 && (rook_piece[1] == 'R' || rook_piece[1] == 'r')) {
+                    const PieceId rook_id = piece_id_from_code(rook_piece);
+                    if (rook_id == PieceWR || rook_id == PieceBR) {
                         auto [rook_from_vrow, rook_from_vcol] = visual_to_logical(rook->from.first, rook->from.second);
                         auto [rook_to_vrow, rook_to_vcol]     = visual_to_logical(rook->to.first, rook->to.second);
-                        m_anim_pieces.push_back({rook_piece, rook_from_vrow, rook_from_vcol,
+                        m_anim_pieces.push_back({rook_id, rook_from_vrow, rook_from_vcol,
                                                  rook_to_vrow, rook_to_vcol});
                     }
                 }
 
-                m_anim_pieces.push_back({moving_piece, from_vrow, from_vcol, to_vrow, to_vcol});
+                m_anim_pieces.push_back({moving_id, from_vrow, from_vcol, to_vrow, to_vcol});
                 start_animation();
             }
         }
@@ -586,7 +805,6 @@ bool ChessboardWidget::play_move(const std::string& uci_move, bool animate) {
         return true;
     }
     return false;
-    
 }
 
 bool ChessboardWidget::decode_fen_board(const std::string& fen, std::string (&board)[8][8]) {
@@ -610,9 +828,15 @@ void ChessboardWidget::update_board_from_fen() {
     for (int r = 0; r < 8; ++r) {
         for (int c = 0; c < 8; ++c) {
             m_board_state[r][c].clear();
+            m_board_pieces[r][c] = PieceNone;
         }
     }
     decode_fen_board(m_fen, m_board_state);
+    for (int r = 0; r < 8; ++r) {
+        for (int c = 0; c < 8; ++c) {
+            m_board_pieces[r][c] = piece_id_from_code(m_board_state[r][c]);
+        }
+    }
     // Every position change — a move, a loaded FEN, a jumped-to ply — goes through here, so the
     // captured rows can never describe a position other than the one on the board.
     update_captured_pieces();
@@ -623,11 +847,8 @@ void ChessboardWidget::update_board_from_fen() {
 // the same kind, so that pair slides; vanished pieces left unpaired fade out, and new pieces
 // with no partner (a promotion's queen, say) simply appear.
 void ChessboardWidget::plan_position_animation(const std::string (&old_state)[8][8]) {
-    std::string new_state[8][8];
-    if (!decode_fen_board(m_fen, new_state)) return;
-
     struct Placed {
-        std::string code;
+        PieceId id;
         int row;
         int col;
     };
@@ -636,10 +857,10 @@ void ChessboardWidget::plan_position_animation(const std::string (&old_state)[8]
 
     for (int r = 0; r < 8; ++r) {
         for (int c = 0; c < 8; ++c) {
-            const std::string& before = old_state[r][c];
-            const std::string& after  = new_state[r][c];
-            const bool had = is_piece_code(before);
-            const bool has = is_piece_code(after);
+            const PieceId before = piece_id_from_code(old_state[r][c]);
+            const PieceId after  = m_board_pieces[r][c];
+            const bool had = before != PieceNone;
+            const bool has = after != PieceNone;
 
             if (has) {
                 if (had && before != after) {
@@ -662,7 +883,7 @@ void ChessboardWidget::plan_position_animation(const std::string (&old_state)[8]
         int best = -1;
         long best_distance = 0;
         for (size_t i = 0; i < vanished.size(); ++i) {
-            if (paired[i] || vanished[i].code != fresh.code) continue;
+            if (paired[i] || vanished[i].id != fresh.id) continue;
             const long dr = vanished[i].row - fresh.row;
             const long dc = vanished[i].col - fresh.col;
             const long distance = dr * dr + dc * dc;
@@ -676,37 +897,46 @@ void ChessboardWidget::plan_position_animation(const std::string (&old_state)[8]
         paired[best] = true;
         auto [from_vrow, from_vcol] = visual_to_logical(vanished[best].row, vanished[best].col);
         auto [to_vrow, to_vcol]     = visual_to_logical(fresh.row, fresh.col);
-        m_anim_pieces.push_back({fresh.code, from_vrow, from_vcol, to_vrow, to_vcol});
+        m_anim_pieces.push_back({fresh.id, from_vrow, from_vcol, to_vrow, to_vcol});
     }
 
     for (size_t i = 0; i < vanished.size(); ++i) {
         if (paired[i]) continue;
         auto [vrow, vcol] = visual_to_logical(vanished[i].row, vanished[i].col);
-        m_anim_fadings.push_back({vanished[i].code, vrow, vcol});
+        m_anim_fadings.push_back({vanished[i].id, vrow, vcol});
     }
 
     // A castle relocates the king and the rook together; the king is drawn last so it
     // passes over the rook where their paths cross near the d/f file.
     std::stable_partition(m_anim_pieces.begin(), m_anim_pieces.end(),
         [](const AnimatedPiece& piece) {
-            return piece.code.size() != 2 || (piece.code[1] != 'K' && piece.code[1] != 'k');
+            return piece.id != PieceWK && piece.id != PieceBK;
         });
 }
 
 void ChessboardWidget::start_animation() {
     if (m_anim_pieces.empty() && m_anim_fadings.empty()) return;
+    if (!get_mapped()) {
+        m_anim_pieces.clear();
+        m_anim_fadings.clear();
+        return;
+    }
 
     m_anim_progress = 0.0;
     m_animating = true;
-    m_anim_start = std::chrono::steady_clock::now();
-    m_anim_connection = Glib::signal_timeout().connect(
-        sigc::mem_fun(*this, &ChessboardWidget::on_animate), 16); // ~60 FPS
+    m_anim_start_us = 0;
+    m_anim_tick_id = add_tick_callback(
+        sigc::mem_fun(*this, &ChessboardWidget::on_animate_tick));
 }
 
 void ChessboardWidget::cancel_animation() {
-    m_anim_connection.disconnect();
+    if (m_anim_tick_id != 0) {
+        remove_tick_callback(m_anim_tick_id);
+        m_anim_tick_id = 0;
+    }
     m_animating = false;
     m_anim_progress = 0.0;
+    m_anim_start_us = 0;
     m_anim_pieces.clear();
     m_anim_fadings.clear();
 }
@@ -733,7 +963,7 @@ std::vector<std::string> ChessboardWidget::get_valid_moves(const std::string& fe
     std::vector<char> buffer(4096, 0);
     int32_t result = generate_valid_move(fen.c_str(), buffer.data(), buffer.size());
     std::vector<std::string> destinations;
-    
+
     if (result == 0) {
         std::istringstream iss(buffer.data());
         std::string mv;
@@ -753,24 +983,24 @@ std::string ChessboardWidget::show_prom_alert() {
     alert_window->set_title("Pawn Promotion");
     alert_window->set_default_size(320, 100);
     alert_window->set_modal(true);
-    
+
     if (auto parent = dynamic_cast<Gtk::Window*>(this->get_root())) {
         alert_window->set_transient_for(*parent);
     }
-    
+
     auto main_box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 15);
     auto btn_box  = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 10);
     auto label    = Gtk::make_managed<Gtk::Label>("Promote pawn to:");
-    
+
     main_box->set_margin(15);
     btn_box->set_halign(Gtk::Align::CENTER);
     main_box->append(*label);
     main_box->append(*btn_box);
-    
+
     const std::vector<std::pair<std::string, std::string>> options = {
         {"Queen", "q"}, {"Rook", "r"}, {"Bishop", "b"}, {"Knight", "n"}
     };
-    
+
     auto loop = Glib::MainLoop::create();
     for (const auto& [name, code] : options) {
         auto btn = Gtk::make_managed<Gtk::Button>(name);
@@ -781,12 +1011,12 @@ std::string ChessboardWidget::show_prom_alert() {
         });
         btn_box->append(*btn);
     }
-    
+
     alert_window->set_child(*main_box);
     alert_window->show();
     loop->run();
     alert_window->hide();
-    
+
     return chosen;
 }
 
@@ -827,6 +1057,7 @@ void ChessboardWidget::select_square(int row, int col) {
     m_select_row = row;
     m_select_col = col;
     m_valid_destinations = get_valid_moves(m_fen, logical_to_algebraic(row, col));
+    update_legal_targets();
 }
 
 // Plays the selected piece to (row, col) when that is one of its legal destinations. Returns false,
@@ -894,7 +1125,7 @@ void ChessboardWidget::on_mouse_clicked(int /* n_press */, double x, double y) {
 
     // Not a destination: the clicked square may hold another piece, which is selected instead.
     clear_selection();
-    if (m_board_state[log_row][log_col] != "  " && !m_board_state[log_row][log_col].empty()) {
+    if (m_board_pieces[log_row][log_col] != PieceNone) {
         select_square(log_row, log_col);
     }
     queue_draw();
@@ -913,7 +1144,7 @@ void ChessboardWidget::on_drag_begin(double x, double y) {
 
     int row = -1;
     int col = -1;
-    if (square_at(x, y, row, col) && m_board_state[row][col] != "  " && !m_board_state[row][col].empty()) {
+    if (square_at(x, y, row, col) && m_board_pieces[row][col] != PieceNone) {
         m_press_row = row;
         m_press_col = col;
         // Hold effect: the piece is lifted on the press itself and drawn centred on the pointer, so
@@ -930,19 +1161,24 @@ void ChessboardWidget::on_drag_update(double offset_x, double offset_y) {
     if (!m_lifted) return;
     // The pointer drives both the floating piece and the grey drop preview, including movement
     // under the drag threshold where the piece follows the cursor without yet being a drag.
-    m_drag_x = m_press_x + offset_x;
-    m_drag_y = m_press_y + offset_y;
+    const double new_x = m_press_x + offset_x;
+    const double new_y = m_press_y + offset_y;
+    const bool moved = (new_x != m_drag_x || new_y != m_drag_y);
+    m_drag_x = new_x;
+    m_drag_y = new_y;
     update_hover_square(m_drag_x, m_drag_y);
 
     if (!m_dragging) {
         if (std::hypot(offset_x, offset_y) < kDragThreshold) {
-            queue_draw();
+            if (moved) queue_draw();
             return;
         }
         m_dragging = true;
         select_square(m_press_row, m_press_col);
+        queue_draw();
+        return;
     }
-    queue_draw();
+    if (moved) queue_draw();
 }
 
 void ChessboardWidget::on_drag_end(double offset_x, double offset_y) {
@@ -991,338 +1227,233 @@ void ChessboardWidget::on_drag_cancel(Gdk::EventSequence* /*sequence*/) {
     queue_draw();
 }
 
-bool ChessboardWidget::on_animate() {
-    auto now = std::chrono::steady_clock::now();
-    double elapsed = std::chrono::duration<double>(now - m_anim_start).count();
-    constexpr double duration = 0.20; // 200 ms
+bool ChessboardWidget::on_animate_tick(const Glib::RefPtr<Gdk::FrameClock>& frame_clock) {
+    const gint64 now_us = frame_clock ? frame_clock->get_frame_time() : 0;
+    if (m_anim_start_us == 0) {
+        m_anim_start_us = now_us;
+        m_anim_progress = 0.0;
+        queue_draw();
+        return true;
+    }
 
-    m_anim_progress = elapsed / duration;
+    const double elapsed = (now_us - m_anim_start_us) / 1e6;
+    m_anim_progress = elapsed / kMoveAnimDurationSec;
 
     if (m_anim_progress >= 1.0) {
         m_anim_progress = 1.0;
         m_animating = false;
-        m_anim_connection.disconnect();
+        m_anim_tick_id = 0;
+        m_anim_start_us = 0;
+        m_anim_pieces.clear();
+        m_anim_fadings.clear();
         queue_draw(); // Final clean draw without animation overlay
-        return false; // Stop timer
+        return false; // Stop tick callback
     }
     queue_draw();
-    return true; // Continue
+    return true; // Continue on next display vsync
 }
 
-void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height) {
-    if (width <= 0 || height <= 0 || !m_board_surface) return;
-    
-    cr->save();
+double ChessboardWidget::surface_scale() const {
+#if GTK_CHECK_VERSION(4, 12, 0)
+    if (auto native = get_native()) {
+        if (auto surface = native->get_surface()) {
+            const double scale = gdk_surface_get_scale(const_cast<GdkSurface*>(surface->gobj()));
+            if (scale > 0.0) return scale;
+        }
+    }
+#endif
+    return std::max(1.0, static_cast<double>(get_scale_factor()));
+}
 
-    double offset_x = 0.0;
-    double offset_y = 0.0;
-    double scaled   = 0.0;
-    board_layout(width, height, offset_x, offset_y, scaled);
+void ChessboardWidget::rebuild_board_and_piece_textures(int board_dev_w, int board_dev_h,
+                                                        int sq_dev_w, int sq_dev_h) {
+    if (m_board_surface) {
+#if GTK_CHECK_VERSION(4, 14, 0)
+        constexpr auto kBoardFormat = Cairo::Surface::Format::RGB24;
+        constexpr bool kOpaqueBoard = true;
+#else
+        constexpr auto kBoardFormat = Cairo::Surface::Format::ARGB32;
+        constexpr bool kOpaqueBoard = false;
+#endif
+        auto cached = Cairo::ImageSurface::create(kBoardFormat, board_dev_w, board_dev_h);
+        auto cr = Cairo::Context::create(cached);
+        cr->scale(static_cast<double>(board_dev_w) / m_board_surface->get_width(),
+                  static_cast<double>(board_dev_h) / m_board_surface->get_height());
+        cr->set_source(m_board_surface, 0.0, 0.0);
+        cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_GOOD);
+        cr->paint();
+        m_board_texture = surface_to_texture(cached, kOpaqueBoard);
+    }
 
-    // Captured pieces, in the strip above and below the board. The row above belongs to the player
-    // whose pieces are at the top, so a flip swaps both the rows and the player who owns each.
-    const double board_w = m_board_surface->get_width() * scaled;
-    const double board_h = m_board_surface->get_height() * scaled;
+    for (size_t i = 0; i < PieceCount; ++i) {
+        const auto& src = m_piece_sources[i];
+        if (!src) {
+            m_piece_textures[i].reset();
+            continue;
+        }
+        auto cached = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, sq_dev_w, sq_dev_h);
+        auto cr = Cairo::Context::create(cached);
+        cr->scale(static_cast<double>(sq_dev_w) / src->get_width(),
+                  static_cast<double>(sq_dev_h) / src->get_height());
+        cr->set_source(src, 0.0, 0.0);
+        cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_GOOD);
+        cr->paint();
+        m_piece_textures[i] = surface_to_texture(cached, false);
+    }
+    m_pieces_dirty = false;
+}
+
+void ChessboardWidget::rebuild_legal_textures(int sq_dev_w, int sq_dev_h) {
+    // 1. Empty-square destination dot
+    {
+        auto surf = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, sq_dev_w, sq_dev_h);
+        auto cr = Cairo::Context::create(surf);
+        cr->set_source_rgba(0.0, 1.0, 0.0, 0.25);
+        cr->arc(sq_dev_w * 0.5, sq_dev_h * 0.5, sq_dev_w * 0.15, 0.0, 2.0 * M_PI);
+        cr->fill();
+        m_legal_dot_texture = surface_to_texture(surf, false);
+    }
+    // 2. Capture-square border frame
+    {
+        auto surf = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, sq_dev_w, sq_dev_h);
+        auto cr = Cairo::Context::create(surf);
+        const double line_w = sq_dev_w * 0.08;
+        cr->set_line_width(line_w);
+        cr->set_source_rgba(1.0, 0.0, 0.0, 0.35);
+        cr->rectangle(line_w / 2.0, line_w / 2.0, sq_dev_w - line_w, sq_dev_h - line_w);
+        cr->stroke();
+        m_legal_capture_texture = surface_to_texture(surf, false);
+    }
+}
+
+void ChessboardWidget::rebuild_coord_textures(double sq_w, double sq_h, double tex_scale) {
+    auto measure_surf = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, 1, 1);
+    auto measure_cr = Cairo::Context::create(measure_surf);
+    measure_cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL,
+                                 Cairo::ToyFontFace::Weight::BOLD);
+    const double font_size = sq_h * 0.19;
+    const double inset = sq_h * 0.06;
+    constexpr double kPad = 2.0;
+    measure_cr->set_font_size(font_size);
+
+    auto make_glyph = [&](const std::string& text, bool dark_square,
+                          double anchor_x, double anchor_y) -> CoordGlyph {
+        Cairo::TextExtents ext{};
+        measure_cr->get_text_extents(text, ext);
+
+        const double ink_left = ext.x_bearing;
+        const double ink_top = ext.y_bearing;
+        const double w_logical = std::max(1.0, ext.width + 2.0 * kPad);
+        const double h_logical = std::max(1.0, ext.height + 2.0 * kPad);
+        const int dev_w = std::max(1, static_cast<int>(std::ceil(w_logical * tex_scale)));
+        const int dev_h = std::max(1, static_cast<int>(std::ceil(h_logical * tex_scale)));
+
+        auto surf = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, dev_w, dev_h);
+        auto cr = Cairo::Context::create(surf);
+        cr->scale(tex_scale, tex_scale);
+        cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL,
+                             Cairo::ToyFontFace::Weight::BOLD);
+        cr->set_font_size(font_size);
+        if (dark_square) cr->set_source_rgba(0.95, 0.95, 0.95, 0.50);
+        else cr->set_source_rgba(0.30, 0.30, 0.30, 0.55);
+        cr->move_to(kPad - ink_left, kPad - ink_top);
+        cr->show_text(text);
+
+        CoordGlyph g;
+        g.texture = surface_to_texture(surf, false);
+        g.rel_x = static_cast<float>(std::floor((anchor_x + ink_left - kPad) * tex_scale) / tex_scale);
+        g.rel_y = static_cast<float>(std::floor((anchor_y + ink_top - kPad) * tex_scale) / tex_scale);
+        g.width = static_cast<float>(dev_w / tex_scale);
+        g.height = static_cast<float>(dev_h / tex_scale);
+        return g;
+    };
+
+    // File letters along the bottom rank (indices 0..7)
+    for (int vc = 0; vc < 8; ++vc) {
+        const std::string letter(1, static_cast<char>('a' + (m_is_flipped ? 7 - vc : vc)));
+        const auto [row, col] = visual_to_logical(7, vc);
+        Cairo::TextExtents ext{};
+        measure_cr->get_text_extents(letter, ext);
+        const double ax = (vc + 1) * sq_w - inset - ext.width;
+        const double ay = 8.0 * sq_h - inset - (ext.y_bearing + ext.height);
+        m_coord_glyphs[vc] = make_glyph(letter, (row + col) % 2 == 1, ax, ay);
+    }
+
+    // Rank numbers along the left file (indices 8..15)
+    for (int vr = 0; vr < 8; ++vr) {
+        const std::string number = std::to_string(m_is_flipped ? vr + 1 : 8 - vr);
+        const auto [row, col] = visual_to_logical(vr, 0);
+        Cairo::TextExtents ext{};
+        measure_cr->get_text_extents(number, ext);
+        const double ax = inset;
+        const double ay = vr * sq_h + inset - ext.y_bearing;
+        m_coord_glyphs[8 + vr] = make_glyph(number, (row + col) % 2 == 1, ax, ay);
+    }
+
+    m_coords_dirty = false;
+}
+
+void ChessboardWidget::ensure_strip_textures(double board_w, double tex_scale) {
+    if (!m_strips_dirty) return;
+    m_strips_dirty = false;
+
     const bool white_on_top = m_is_flipped;
     const bool white_ahead = m_material_lead > 0;
     const bool black_ahead = m_material_lead < 0;
-    const double top_strip_y = offset_y - kCapturedEdgeGap - kCapturedIconSize;
-    const double bottom_strip_y = offset_y + board_h + kCapturedEdgeGap;
-    const double top_clock_right = draw_clock_badge(
-        cr,
+
+    auto build_strip = [&](const std::string& clock_text, const std::string& spent_text,
+                           bool active, const std::vector<std::string>& pieces, int lead)
+                           -> Glib::RefPtr<Gdk::Texture> {
+        if (clock_text.empty() && spent_text.empty() && pieces.empty() && lead <= 0) {
+            return {};
+        }
+        const int dev_w = std::max(1, static_cast<int>(std::lround(board_w * tex_scale)));
+        const int dev_h = std::max(1, static_cast<int>(std::lround(kStripLogicalHeight * tex_scale)));
+        auto surf = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, dev_w, dev_h);
+        auto cr = Cairo::Context::create(surf);
+        cr->scale(static_cast<double>(dev_w) / board_w,
+                  static_cast<double>(dev_h) / kStripLogicalHeight);
+
+        const double clock_right = draw_clock_badge(cr, clock_text, spent_text, active, 0.0, kStripPadTop);
+        draw_captured_row(cr, pieces, lead, clock_right, board_w - kCapturedRightMargin, kStripPadTop);
+        return surface_to_texture(surf, false);
+    };
+
+    m_top_strip_texture = build_strip(
         white_on_top ? m_white_clock : m_black_clock,
         white_on_top ? m_white_spent : m_black_spent,
         white_on_top ? m_clock_white_to_move : !m_clock_white_to_move,
-        offset_x, top_strip_y);
-    const double bottom_clock_right = draw_clock_badge(
-        cr,
+        white_on_top ? m_captured_by_white : m_captured_by_black,
+        white_on_top ? (white_ahead ? m_material_lead : 0)
+                     : (black_ahead ? -m_material_lead : 0));
+
+    m_bottom_strip_texture = build_strip(
         white_on_top ? m_black_clock : m_white_clock,
         white_on_top ? m_black_spent : m_white_spent,
         white_on_top ? !m_clock_white_to_move : m_clock_white_to_move,
-        offset_x, bottom_strip_y);
-    draw_captured_row(cr,
-                      white_on_top ? m_captured_by_white : m_captured_by_black,
-                      white_on_top ? (white_ahead ? m_material_lead : 0)
-                                   : (black_ahead ? -m_material_lead : 0),
-                      top_clock_right, offset_x + board_w - kCapturedRightMargin,
-                      top_strip_y);
-    draw_captured_row(cr,
-                      white_on_top ? m_captured_by_black : m_captured_by_white,
-                      white_on_top ? (black_ahead ? -m_material_lead : 0)
-                                   : (white_ahead ? m_material_lead : 0),
-                      bottom_clock_right, offset_x + board_w - kCapturedRightMargin,
-                      bottom_strip_y);
+        white_on_top ? m_captured_by_black : m_captured_by_white,
+        white_on_top ? (black_ahead ? -m_material_lead : 0)
+                     : (white_ahead ? m_material_lead : 0));
+}
 
-    // Evaluation bar, in device space, beside the board. White's share fills from the bottom.
-    if (m_eval_bar_visible) {
-        const double bar_x = offset_x + m_board_surface->get_width() * scaled + kEvalBarGap;
-        const double bar_y = offset_y;
-        const double bar_h = m_board_surface->get_height() * scaled;
+void ChessboardWidget::ensure_arrows_texture(double board_w, double board_h,
+                                             int board_dev_w, int board_dev_h) {
+    if (!m_arrows_dirty) return;
+    m_arrows_dirty = false;
 
-        cr->save();
-        if (m_has_evaluation) {
-            const double white_share = m_eval_mate ? (m_evaluation > 0 ? 1.0 : 0.0)
-                                                   : white_share_for(m_shown_evaluation);
-            cr->set_source_rgb(0.15, 0.15, 0.15);
-            cr->rectangle(bar_x, bar_y, kEvalBarWidth, bar_h);
-            cr->fill();
-            cr->set_source_rgb(0.92, 0.92, 0.92);
-            cr->rectangle(bar_x, bar_y + bar_h * (1.0 - white_share), kEvalBarWidth, bar_h * white_share);
-            cr->fill();
-        } else {
-            cr->set_source_rgb(0.5, 0.5, 0.5);
-            cr->rectangle(bar_x, bar_y, kEvalBarWidth, bar_h);
-            cr->fill();
-        }
-        cr->set_source_rgba(0.5, 0.5, 0.5, 1.0);
-        cr->set_line_width(1.0);
-        cr->move_to(bar_x, bar_y + bar_h / 2.0);
-        cr->line_to(bar_x + kEvalBarWidth, bar_y + bar_h / 2.0);
-        cr->stroke();
-        cr->set_source_rgba(0.0, 0.0, 0.0, 0.6);
-        cr->rectangle(bar_x + 0.5, bar_y + 0.5, kEvalBarWidth - 1.0, bar_h - 1.0);
-        cr->stroke();
-
-        // Score label: above the bar when White is ahead, below it when Black is ahead.
-        if (m_has_evaluation) {
-            const std::string text = m_eval_mate
-                ? "M" + std::to_string(m_eval_mate_moves)
-                : pawns_label(m_evaluation);
-            cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL, Cairo::ToyFontFace::Weight::BOLD);
-            cr->set_font_size(11.0);
-            Cairo::TextExtents ext;
-            cr->get_text_extents(text, ext);
-            const double text_x = std::max(0.0, std::min(bar_x + kEvalBarWidth / 2.0 - ext.width / 2.0,
-                                                         width - ext.width - 1.0));
-            const double text_y = m_evaluation > 0 ? bar_y - 5.0 : bar_y + bar_h + 14.0;
-            cr->set_source_rgb(0.2, 0.2, 0.2);
-            cr->move_to(text_x, text_y);
-            cr->show_text(text);
-        }
-        cr->restore();
+    if (m_arrows.empty()) {
+        m_arrows_texture.reset();
+        return;
     }
 
-    // 1. Draw Background Board. The source is 1024px square; scaling it during every mouse-motion
-    //    frame costs tens of milliseconds in Windows Cairo. Cache it at the current device-pixel
-    //    size, then this is a 1:1 blit. The key changes only on resize, flip-independent layout changes,
-    //    or a monitor DPI change.
-    const int device_scale = get_scale_factor();
-    const int cached_w = std::max(1, static_cast<int>(std::lround(board_w * device_scale)));
-    const int cached_h = std::max(1, static_cast<int>(std::lround(board_h * device_scale)));
-    if (!m_scaled_board_surface || m_scaled_board_width != cached_w ||
-        m_scaled_board_height != cached_h || m_scaled_board_scale_factor != device_scale) {
-        auto cached = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, cached_w, cached_h);
-        auto cached_cr = Cairo::Context::create(cached);
-        cached_cr->scale(static_cast<double>(cached_w) / m_board_surface->get_width(),
-                         static_cast<double>(cached_h) / m_board_surface->get_height());
-        cached_cr->set_source(m_board_surface, 0, 0);
-        cairo_pattern_set_filter(cairo_get_source(cached_cr->cobj()), CAIRO_FILTER_BILINEAR);
-        cached_cr->paint();
-        m_scaled_board_surface = cached;
-        m_scaled_board_width = cached_w;
-        m_scaled_board_height = cached_h;
-        m_scaled_board_scale_factor = device_scale;
-    }
-    cr->save();
-    cr->translate(offset_x, offset_y);
-    cr->scale(1.0 / device_scale, 1.0 / device_scale);
-    cr->set_source(m_scaled_board_surface, 0, 0);
-    cr->paint();
-    cr->restore();
+    auto surf = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, board_dev_w, board_dev_h);
+    auto cr = Cairo::Context::create(surf);
+    cr->scale(static_cast<double>(board_dev_w) / board_w,
+              static_cast<double>(board_dev_h) / board_h);
 
-    // Board-space coordinates below are expressed in the 1024px source board's units.
-    cr->translate(offset_x, offset_y);
-    cr->scale(scaled, scaled);
-    
-    double sq_w = m_board_surface->get_width()  / 8.0;
-    double sq_h = m_board_surface->get_height() / 8.0;
-    
-    // 2. Highlight Last Move — the move's own two squares, plus the rook's two
-    // squares when the move was a castle.
-    if (!m_uci_move_list.empty()) {
-        const std::string& last = m_uci_move_list.back();
-        if (last.length() >= 4) {
-            auto [fr, fc] = algebraic_to_logical(last.substr(0, 2));
-            auto [tr, tc] = algebraic_to_logical(last.substr(2, 2));
+    const double sq_w = board_w / 8.0;
+    const double sq_h = board_h / 8.0;
 
-            std::vector<std::pair<int, int>> squares = {{fr, fc}, {tr, tc}};
-            // The destination square of a finished move holds the piece that
-            // moved, so a king sitting there after a two-file move is a castle
-            // (promotion never yields a king).
-            if (tr >= 0 && tr < 8 && tc >= 0 && tc < 8) {
-                if (auto rook = castling_rook_squares(m_board_state[tr][tc], {fr, fc}, {tr, tc})) {
-                    squares.push_back(rook->from);
-                    squares.push_back(rook->to);
-                }
-            }
-
-            cr->save();
-            cr->set_source_rgba(0.0, 0.8, 0.2, 0.3);
-            for (const auto& [r, c] : squares) {
-                if (r < 0 || r > 7 || c < 0 || c > 7) continue;
-                auto [vr, vc] = visual_to_logical(r, c);
-                cr->rectangle(vc * sq_w, vr * sq_h, sq_w, sq_h);
-                cr->fill();
-            }
-            cr->restore();
-        }
-    }
-    
-    // 3. Highlight Selected Square
-    if (m_select_row >= 0 && m_select_col >= 0) {
-        auto [vr, vc] = visual_to_logical(m_select_row, m_select_col);
-        cr->save();
-        cr->set_source_rgba(0.0, 1.0, 0.0, 0.2);
-        cr->rectangle(vc * sq_w, vr * sq_h, sq_w, sq_h);
-        cr->fill();
-        cr->restore();
-    }
-    
-    // 4. Draw Valid Destination Dots/Boxes
-    for (const auto& dest : m_valid_destinations) {
-        auto [dr, dc] = algebraic_to_logical(dest);
-        if (dr < 0 || dr > 7 || dc < 0 || dc > 7) continue;
-        
-        auto [vr, vc] = visual_to_logical(dr, dc);
-        std::string piece = m_board_state[dr][dc];
-        bool is_capture = !piece.empty() && piece != "  " && piece != " ";
-        
-        cr->save();
-        if (is_capture) {
-            double line_w = sq_w * 0.08;
-            cr->set_line_width(line_w);
-            cr->set_source_rgba(1.0, 0.0, 0.0, 0.35);
-            cr->rectangle(vc * sq_w + line_w / 2.0, vr * sq_h + line_w / 2.0,
-                          sq_w - line_w, sq_h - line_w);
-            cr->stroke();
-        } else {
-            cr->set_source_rgba(0.0, 1.0, 0.0, 0.25);
-            cr->arc((vc + 0.5) * sq_w, (vr + 0.5) * sq_h, sq_w * 0.15, 0.0, 2.0 * M_PI);
-            cr->fill();
-        }
-        cr->restore();
-    }
-    
-    // 4b. Drop preview: the square under the pointer turns grey while a piece is held, so a release
-    //     reads as landing exactly there. Drawn after the destination dots it covers, but under the
-    //     pieces so the square's own occupant stays visible through the translucent fill.
-    if (m_lifted && m_hover_row >= 0 && m_hover_col >= 0) {
-        auto [hvr, hvc] = visual_to_logical(m_hover_row, m_hover_col);
-        cr->save();
-        cr->set_source_rgba(0.35, 0.35, 0.35, 0.38);
-        cr->rectangle(hvc * sq_w, hvr * sq_h, sq_w, sq_h);
-        cr->fill();
-        cr->restore();
-    }
-
-    // 4c. File and rank labels, over the highlights so a highlighted square cannot hide them.
-    draw_coordinates(cr, sq_w, sq_h);
-
-    // 5. Pieces that vanished between the two positions fade out where they stood. They are
-    //    drawn under the current pieces, so the piece that takes a captured square covers them.
-    const bool sliding = animation_running();
-    double ease = 0.0;
-    if (sliding) {
-        // Smoothstep easing for a natural feel
-        ease = m_anim_progress;
-        ease = ease * ease * (3.0 - 2.0 * ease);
-    }
-    if (sliding) {
-        for (const auto& fading : m_anim_fadings) {
-            auto it = m_pieces.find(fading.code);
-            if (it == m_pieces.end() || !it->second) continue;
-
-            auto surface = it->second;
-            cr->save();
-            cr->translate(fading.vcol * sq_w, fading.vrow * sq_h);
-            cr->scale(sq_w / surface->get_width(), sq_h / surface->get_height());
-            cr->set_source(surface, 0, 0);
-            cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_BILINEAR);
-            cr->paint_with_alpha(1.0 - ease);
-            cr->restore();
-        }
-    }
-
-    // 6. Draw Pieces
-    // The destination square of every animated piece is skipped: those pieces are
-    // overlaid at their interpolated position in step 7 instead, which keeps a
-    // piece from appearing on two squares at once.
-    auto is_animated_destination = [this](int vr, int vc) {
-        for (const auto& anim : m_anim_pieces) {
-            if (anim.to_vrow == vr && anim.to_vcol == vc) return true;
-        }
-        return false;
-    };
-
-    for (int vr = 0; vr < 8; ++vr) {
-        for (int vc = 0; vc < 8; ++vc) {
-            if (sliding && is_animated_destination(vr, vc)) {
-                continue;
-            }
-
-            auto [lr, lc] = visual_to_logical(vr, vc);
-            // The lifted piece is drawn under the pointer at step 6b instead of on its square.
-            if (m_lifted && lr == m_press_row && lc == m_press_col) continue;
-            std::string code = m_board_state[lr][lc];
-            if (code.empty()) continue;
-            
-            auto it = m_pieces.find(code);
-            if (it != m_pieces.end() && it->second) {
-                auto surface = it->second;
-                cr->save();
-                cr->translate(vc * sq_w, vr * sq_h);
-                cr->scale(sq_w / surface->get_width(), sq_h / surface->get_height());
-                cr->set_source(surface, 0, 0);
-                cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_BILINEAR);
-                cr->paint();
-                cr->restore();
-            }
-        }
-    }
-
-    // 7. Draw the animated pieces at their interpolated positions, in stored
-    // order so the king of a castle lands on top of the rook it crosses.
-    if (sliding) {
-        for (const auto& anim : m_anim_pieces) {
-            if (anim.code.empty()) continue;
-
-            auto it = m_pieces.find(anim.code);
-            if (it == m_pieces.end() || !it->second) continue;
-
-            auto surface = it->second;
-            double interp_vrow = anim.from_vrow + (anim.to_vrow - anim.from_vrow) * ease;
-            double interp_vcol = anim.from_vcol + (anim.to_vcol - anim.from_vcol) * ease;
-
-            cr->save();
-            cr->translate(interp_vcol * sq_w, interp_vrow * sq_h);
-            cr->scale(sq_w / surface->get_width(), sq_h / surface->get_height());
-            cr->set_source(surface, 0, 0);
-            cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_BILINEAR);
-            cr->paint();
-            cr->restore();
-        }
-    }
-    
-    // 6b. The held piece follows the pointer, centred on it — from the press itself, not only once a
-    //     drag is recognised, which is what gives a click its lift.
-    if (m_lifted && m_press_row >= 0) {
-        auto piece = m_pieces.find(m_board_state[m_press_row][m_press_col]);
-        if (piece != m_pieces.end() && piece->second) {
-            auto surface = piece->second;
-            const double px = (m_drag_x - offset_x) / scaled;
-            const double py = (m_drag_y - offset_y) / scaled;
-            cr->save();
-            cr->translate(px - sq_w / 2.0, py - sq_h / 2.0);
-            cr->scale(sq_w / surface->get_width(), sq_h / surface->get_height());
-            cr->set_source(surface, 0, 0);
-            cr->paint();
-            cr->restore();
-        }
-    }
-
-    // 7. Suggestion arrows, drawn over the pieces from the origin square to the destination.
-    //    Secondary lines (rank >= 2) are drawn first — thinner and more transparent — so each
-    //    engine's best-move arrow (rank 1, full style) always stays clear on top.
     std::vector<const BoardArrow*> ordered_arrows;
     ordered_arrows.reserve(m_arrows.size());
     for (const auto& arrow : m_arrows) ordered_arrows.push_back(&arrow);
@@ -1335,102 +1466,414 @@ void ChessboardWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int widt
         if (uci.length() < 4) continue;
         auto [fr, fc] = algebraic_to_logical(uci.substr(0, 2));
         auto [tr, tc] = algebraic_to_logical(uci.substr(2, 2));
-        const bool on_board = fr >= 0 && fr < 8 && fc >= 0 && fc < 8 && tr >= 0 && tr < 8 && tc >= 0 && tc < 8;
+        const bool on_board = fr >= 0 && fr < 8 && fc >= 0 && fc < 8 &&
+                              tr >= 0 && tr < 8 && tc >= 0 && tc < 8;
         if (!on_board || (fr == tr && fc == tc)) continue;
-        {
-            const bool primary = arrow.rank <= 1;
-            const double alpha = primary ? 0.8 : std::max(0.25, 0.48 - 0.06 * (arrow.rank - 1));
-            const double shaft_w = primary ? sq_w * 0.14 : sq_w * 0.08;
-            const double head_len = primary ? sq_w * 0.35 : sq_w * 0.25;
-            const double half_w = primary ? sq_w * 0.22 : sq_w * 0.15;
-            const double prom_alpha = primary ? 0.45 : 0.24;
 
-            auto [fvr, fvc] = visual_to_logical(fr, fc);
-            auto [tvr, tvc] = visual_to_logical(tr, tc);
-            const double x0 = (fvc + 0.5) * sq_w;
-            const double y0 = (fvr + 0.5) * sq_h;
-            const double x1 = (tvc + 0.5) * sq_w;
-            const double y1 = (tvr + 0.5) * sq_h;
-            const double len = std::hypot(x1 - x0, y1 - y0);
-            const double ux = (x1 - x0) / len;
-            const double uy = (y1 - y0) / len;
+        const bool primary = arrow.rank <= 1;
+        const double alpha = primary ? 0.8 : std::max(0.25, 0.48 - 0.06 * (arrow.rank - 1));
+        const double shaft_w = primary ? sq_w * 0.14 : sq_w * 0.08;
+        const double head_len = primary ? sq_w * 0.35 : sq_w * 0.25;
+        const double half_w = primary ? sq_w * 0.22 : sq_w * 0.15;
+        const double prom_alpha = primary ? 0.45 : 0.24;
 
-            const double tip_x = x1 - ux * sq_w * 0.3;
-            const double tip_y = y1 - uy * sq_w * 0.3;
-            const double base_x = tip_x - ux * head_len;
-            const double base_y = tip_y - uy * head_len;
+        auto [fvr, fvc] = visual_to_logical(fr, fc);
+        auto [tvr, tvc] = visual_to_logical(tr, tc);
+        const double x0 = (fvc + 0.5) * sq_w;
+        const double y0 = (fvr + 0.5) * sq_h;
+        const double x1 = (tvc + 0.5) * sq_w;
+        const double y1 = (tvr + 0.5) * sq_h;
+        const double len = std::hypot(x1 - x0, y1 - y0);
+        if (len <= 0.0) continue;
+        const double ux = (x1 - x0) / len;
+        const double uy = (y1 - y0) / len;
 
-            // A promotion shows the piece it promotes to, semi-transparent on the promotion square,
-            // so the arrow's choice of piece (queen, rook, bishop or knight) is visible.
-            if (uci.length() == 5) {
-                std::istringstream fen_in(m_fen);
-                std::string placement, side;
-                fen_in >> placement >> side;
-                const char promoted = static_cast<char>(std::toupper(static_cast<unsigned char>(uci[4])));
-                const std::string code = std::string(side == "b" ? "b" : "w") + promoted;
-                auto piece = m_pieces.find(code);
-                if (piece != m_pieces.end() && piece->second) {
-                    auto surface = piece->second;
-                    cr->save();
-                    cr->translate(tvc * sq_w, tvr * sq_h);
-                    cr->scale(sq_w / surface->get_width(), sq_h / surface->get_height());
-                    cr->set_source(surface, 0, 0);
-                    cr->paint_with_alpha(prom_alpha);
-                    cr->restore();
-                }
-            }
+        const double tip_x = x1 - ux * sq_w * 0.3;
+        const double tip_y = y1 - uy * sq_w * 0.3;
+        const double base_x = tip_x - ux * head_len;
+        const double base_y = tip_y - uy * head_len;
 
-            const Gdk::RGBA colour = rgba_from_hex(arrow.color, Gdk::RGBA("#1A73E8"));
-            cr->save();
-            cr->set_source_rgba(colour.get_red(), colour.get_green(), colour.get_blue(), alpha);
-            cr->set_line_width(shaft_w);
-            cr->move_to(x0, y0);
-            cr->line_to(base_x, base_y);
-            cr->stroke();
-            cr->move_to(tip_x, tip_y);
-            cr->line_to(base_x - uy * half_w, base_y + ux * half_w);
-            cr->line_to(base_x + uy * half_w, base_y - ux * half_w);
-            cr->close_path();
-            cr->fill();
-            cr->restore();
-        }
-    }
-
-    // 8. Move classification badge at the top-right corner of the destination square.
-    if (m_annotation != MoveAnnotation::None && m_annotation_square.size() == 2) {
-        auto [arow, acol] = algebraic_to_logical(m_annotation_square);
-        if (arow >= 0 && arow < 8 && acol >= 0 && acol < 8) {
-            const auto icon_it = m_annotation_icons.find(m_annotation);
-            if (icon_it != m_annotation_icons.end() && icon_it->second) {
-                const auto& surface = icon_it->second;
-                auto [vr, vc] = visual_to_logical(arow, acol);
-                const double badge_size = sq_w * 0.36;
-                const double bx = std::min((vc + 1) * sq_w - badge_size * 0.85,
-                                           8.0 * sq_w - badge_size);
-                const double by = std::max(vr * sq_h - badge_size * 0.15, 0.0);
-                const double alpha = sliding ? ease : 1.0;
-
+        // A promotion shows the piece it promotes to, semi-transparent on the promotion square,
+        // so the arrow's choice of piece (queen, rook, bishop or knight) is visible.
+        if (uci.length() == 5) {
+            std::istringstream fen_in(m_fen);
+            std::string placement, side;
+            fen_in >> placement >> side;
+            const char promoted = static_cast<char>(std::toupper(static_cast<unsigned char>(uci[4])));
+            const PieceId pid = piece_id_from_code(std::string(side == "b" ? "b" : "w") + promoted);
+            if (pid != PieceNone && m_piece_sources[pid]) {
+                const auto& piece_src = m_piece_sources[pid];
                 cr->save();
-                cr->set_source_rgba(0.0, 0.0, 0.0, 0.28 * alpha);
-                cr->arc(bx + badge_size / 2.0, by + badge_size / 2.0 + sq_h * 0.02,
-                        badge_size * 0.48, 0.0, 2.0 * M_PI);
-                cr->fill();
-
-                const double scale = badge_size / std::max(surface->get_width(), surface->get_height());
-                const double draw_x = bx + (badge_size - surface->get_width() * scale) / 2.0;
-                const double draw_y = by + (badge_size - surface->get_height() * scale) / 2.0;
-                cr->translate(draw_x, draw_y);
-                cr->scale(scale, scale);
-                cr->set_source(surface, 0.0, 0.0);
-                cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_BILINEAR);
-                if (alpha >= 1.0) cr->paint();
-                else cr->paint_with_alpha(alpha);
+                cr->translate(tvc * sq_w, tvr * sq_h);
+                cr->scale(sq_w / piece_src->get_width(), sq_h / piece_src->get_height());
+                cr->set_source(piece_src, 0.0, 0.0);
+                cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_GOOD);
+                cr->paint_with_alpha(prom_alpha);
                 cr->restore();
             }
         }
+
+        const Gdk::RGBA colour = rgba_from_hex(arrow.color, Gdk::RGBA("#1A73E8"));
+        cr->save();
+        cr->set_source_rgba(colour.get_red(), colour.get_green(), colour.get_blue(), alpha);
+        cr->set_line_width(shaft_w);
+        cr->move_to(x0, y0);
+        cr->line_to(base_x, base_y);
+        cr->stroke();
+        cr->move_to(tip_x, tip_y);
+        cr->line_to(base_x - uy * half_w, base_y + ux * half_w);
+        cr->line_to(base_x + uy * half_w, base_y - ux * half_w);
+        cr->close_path();
+        cr->fill();
+        cr->restore();
     }
 
-    cr->restore();
+    m_arrows_texture = surface_to_texture(surf, false);
+}
+
+void ChessboardWidget::ensure_annotation_texture(double sq_w, double sq_h, double tex_scale) {
+    if (!m_annotation_dirty) return;
+    m_annotation_dirty = false;
+
+    if (m_annotation == MoveAnnotation::None) {
+        m_annotation_texture.reset();
+        return;
+    }
+    const auto icon_it = m_annotation_icons.find(m_annotation);
+    if (icon_it == m_annotation_icons.end() || !icon_it->second) {
+        m_annotation_texture.reset();
+        return;
+    }
+
+    const auto& surface = icon_it->second;
+    const double badge_size = sq_w * 0.36;
+    const double extra_h = sq_h * 0.04;
+    const double logical_w = badge_size;
+    const double logical_h = badge_size + extra_h;
+    const int dev_w = std::max(1, static_cast<int>(std::ceil(logical_w * tex_scale)));
+    const int dev_h = std::max(1, static_cast<int>(std::ceil(logical_h * tex_scale)));
+
+    auto surf = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, dev_w, dev_h);
+    auto cr = Cairo::Context::create(surf);
+    cr->scale(static_cast<double>(dev_w) / logical_w,
+              static_cast<double>(dev_h) / logical_h);
+
+    cr->set_source_rgba(0.0, 0.0, 0.0, 0.28);
+    cr->arc(badge_size / 2.0, badge_size / 2.0 + sq_h * 0.02, badge_size * 0.48, 0.0, 2.0 * M_PI);
+    cr->fill();
+
+    const double scale = badge_size / std::max(surface->get_width(), surface->get_height());
+    const double draw_x = (badge_size - surface->get_width() * scale) / 2.0;
+    const double draw_y = (badge_size - surface->get_height() * scale) / 2.0;
+    cr->translate(draw_x, draw_y);
+    cr->scale(scale, scale);
+    cr->set_source(surface, 0.0, 0.0);
+    cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_GOOD);
+    cr->paint();
+
+    m_annotation_texture = surface_to_texture(surf, false);
+}
+
+void ChessboardWidget::ensure_eval_label_texture(double tex_scale) {
+    if (!m_eval_label_dirty) return;
+    m_eval_label_dirty = false;
+
+    if (!m_has_evaluation) {
+        m_eval_label_texture.reset();
+        m_eval_label_w = 0.0f;
+        m_eval_label_h = 0.0f;
+        return;
+    }
+
+    const std::string text = m_eval_mate
+        ? "M" + std::to_string(m_eval_mate_moves)
+        : pawns_label(m_evaluation);
+
+    auto measure_surf = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, 1, 1);
+    auto measure_cr = Cairo::Context::create(measure_surf);
+    measure_cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL,
+                                 Cairo::ToyFontFace::Weight::BOLD);
+    measure_cr->set_font_size(11.0);
+    Cairo::TextExtents ext{};
+    measure_cr->get_text_extents(text, ext);
+
+    constexpr double kPad = 2.0;
+    const double w_logical = std::max(1.0, ext.width + 2.0 * kPad);
+    const double h_logical = std::max(1.0, ext.height + 2.0 * kPad);
+    const int dev_w = std::max(1, static_cast<int>(std::ceil(w_logical * tex_scale)));
+    const int dev_h = std::max(1, static_cast<int>(std::ceil(h_logical * tex_scale)));
+
+    auto surf = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, dev_w, dev_h);
+    auto cr = Cairo::Context::create(surf);
+    cr->scale(tex_scale, tex_scale);
+    cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL,
+                         Cairo::ToyFontFace::Weight::BOLD);
+    cr->set_font_size(11.0);
+    cr->set_source_rgb(0.2, 0.2, 0.2);
+    cr->move_to(kPad - ext.x_bearing, kPad - ext.y_bearing);
+    cr->show_text(text);
+
+    m_eval_label_texture = surface_to_texture(surf, false);
+    m_eval_label_w = static_cast<float>(dev_w / tex_scale);
+    m_eval_label_h = static_cast<float>(dev_h / tex_scale);
+}
+
+void ChessboardWidget::ensure_size_caches(double board_w, double board_h, double tex_scale) {
+    const int board_dev_w = std::max(1, static_cast<int>(std::lround(board_w * tex_scale)));
+    const int board_dev_h = std::max(1, static_cast<int>(std::lround(board_h * tex_scale)));
+    const int sq_dev_w = std::max(1, static_cast<int>(std::lround((board_w / 8.0) * tex_scale)));
+    const int sq_dev_h = std::max(1, static_cast<int>(std::lround((board_h / 8.0) * tex_scale)));
+
+    const bool geom_changed =
+        !m_board_texture ||
+        board_dev_w != m_cached_board_dev_w ||
+        board_dev_h != m_cached_board_dev_h ||
+        sq_dev_w != m_cached_sq_dev_w ||
+        sq_dev_h != m_cached_sq_dev_h ||
+        std::abs(tex_scale - m_cached_tex_scale) > 1e-4;
+
+    if (geom_changed) {
+        m_cached_board_dev_w = board_dev_w;
+        m_cached_board_dev_h = board_dev_h;
+        m_cached_sq_dev_w = sq_dev_w;
+        m_cached_sq_dev_h = sq_dev_h;
+        m_cached_tex_scale = tex_scale;
+
+        rebuild_board_and_piece_textures(board_dev_w, board_dev_h, sq_dev_w, sq_dev_h);
+        rebuild_legal_textures(sq_dev_w, sq_dev_h);
+        m_coords_dirty = true;
+        m_strips_dirty = true;
+        m_arrows_dirty = true;
+        m_annotation_dirty = true;
+        m_eval_label_dirty = true;
+    } else if (m_pieces_dirty) {
+        // Piece set changed without a resize: only rebuild the 12 piece textures.
+        for (size_t i = 0; i < PieceCount; ++i) {
+            const auto& src = m_piece_sources[i];
+            if (!src) {
+                m_piece_textures[i].reset();
+                continue;
+            }
+            auto cached = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, sq_dev_w, sq_dev_h);
+            auto cr = Cairo::Context::create(cached);
+            cr->scale(static_cast<double>(sq_dev_w) / src->get_width(),
+                      static_cast<double>(sq_dev_h) / src->get_height());
+            cr->set_source(src, 0.0, 0.0);
+            cairo_pattern_set_filter(cairo_get_source(cr->cobj()), CAIRO_FILTER_GOOD);
+            cr->paint();
+            m_piece_textures[i] = surface_to_texture(cached, false);
+        }
+        m_pieces_dirty = false;
+    }
+
+    const double sq_w = board_w / 8.0;
+    const double sq_h = board_h / 8.0;
+    if (m_coords_dirty) rebuild_coord_textures(sq_w, sq_h, tex_scale);
+    ensure_strip_textures(board_w, tex_scale);
+    ensure_arrows_texture(board_w, board_h, board_dev_w, board_dev_h);
+    ensure_annotation_texture(sq_w, sq_h, tex_scale);
+    if (m_eval_bar_visible) ensure_eval_label_texture(tex_scale);
+}
+
+void ChessboardWidget::snapshot_vfunc(const Glib::RefPtr<Gtk::Snapshot>& snapshot) {
+    const int width = get_width();
+    const int height = get_height();
+    if (width <= 0 || height <= 0 || !m_board_surface) return;
+
+    double offset_x = 0.0;
+    double offset_y = 0.0;
+    double scaled   = 0.0;
+    board_layout(width, height, offset_x, offset_y, scaled);
+
+    const double board_w = m_board_surface->get_width() * scaled;
+    const double board_h = m_board_surface->get_height() * scaled;
+    if (board_w <= 0.0 || board_h <= 0.0) return;
+
+    const double tex_scale = surface_scale();
+    ensure_size_caches(board_w, board_h, tex_scale);
+
+    const float bx = static_cast<float>(offset_x);
+    const float by = static_cast<float>(offset_y);
+    const float bw = static_cast<float>(board_w);
+    const float bh = static_cast<float>(board_h);
+    const float sq_w = bw / 8.0f;
+    const float sq_h = bh / 8.0f;
+
+    // 0. Top and bottom strips (clock badges + captured pieces + material lead)
+    if (m_top_strip_texture) {
+        const float top_y = static_cast<float>(
+            std::floor((offset_y - kCapturedEdgeGap - kCapturedIconSize - kStripPadTop) * tex_scale) / tex_scale);
+        append_texture_exact(snapshot, m_top_strip_texture, bx, top_y, bw,
+                             static_cast<float>(kStripLogicalHeight));
+    }
+    if (m_bottom_strip_texture) {
+        const float bot_y = static_cast<float>(
+            std::floor((offset_y + board_h + kCapturedEdgeGap - kStripPadTop) * tex_scale) / tex_scale);
+        append_texture_exact(snapshot, m_bottom_strip_texture, bx, bot_y, bw,
+                             static_cast<float>(kStripLogicalHeight));
+    }
+
+    // 0b. Evaluation bar, beside the board (pure GPU color quads + cached score label texture)
+    if (m_eval_bar_visible) {
+        const float bar_x = bx + bw + static_cast<float>(kEvalBarGap);
+        const float bar_y = by;
+        const float bar_w = static_cast<float>(kEvalBarWidth);
+        const float bar_h = bh;
+
+        if (m_has_evaluation) {
+            const double white_share = m_eval_mate ? (m_evaluation > 0 ? 1.0 : 0.0)
+                                                   : white_share_for(m_shown_evaluation);
+            const float white_h = static_cast<float>(bar_h * white_share);
+            append_color_rect(snapshot, 0.15f, 0.15f, 0.15f, 1.0f, bar_x, bar_y, bar_w, bar_h);
+            append_color_rect(snapshot, 0.92f, 0.92f, 0.92f, 1.0f,
+                              bar_x, bar_y + (bar_h - white_h), bar_w, white_h);
+        } else {
+            append_color_rect(snapshot, 0.5f, 0.5f, 0.5f, 1.0f, bar_x, bar_y, bar_w, bar_h);
+        }
+        // Centre 0.0 divider line
+        append_color_rect(snapshot, 0.5f, 0.5f, 0.5f, 1.0f, bar_x, bar_y + bar_h * 0.5f - 0.5f, bar_w, 1.0f);
+        // 1px border around the bar
+        append_color_rect(snapshot, 0.0f, 0.0f, 0.0f, 0.6f, bar_x, bar_y, bar_w, 1.0f);
+        append_color_rect(snapshot, 0.0f, 0.0f, 0.0f, 0.6f, bar_x, bar_y + bar_h - 1.0f, bar_w, 1.0f);
+        append_color_rect(snapshot, 0.0f, 0.0f, 0.0f, 0.6f, bar_x, bar_y + 1.0f, 1.0f, bar_h - 2.0f);
+        append_color_rect(snapshot, 0.0f, 0.0f, 0.0f, 0.6f, bar_x + bar_w - 1.0f, bar_y + 1.0f, 1.0f, bar_h - 2.0f);
+
+        if (m_has_evaluation && m_eval_label_texture) {
+            const float text_x = static_cast<float>(std::floor(
+                std::max(0.0, std::min(bar_x + bar_w * 0.5 - m_eval_label_w * 0.5,
+                                       static_cast<double>(width) - m_eval_label_w - 1.0)) * tex_scale) / tex_scale);
+            const float text_y = static_cast<float>(std::floor(
+                (m_evaluation > 0 ? (bar_y - m_eval_label_h - 3.0)
+                                  : (bar_y + bar_h + 3.0)) * tex_scale) / tex_scale);
+            append_texture_exact(snapshot, m_eval_label_texture,
+                                 text_x, text_y, m_eval_label_w, m_eval_label_h);
+        }
+    }
+
+    // 1. Background Board (single GPU-cached opaque texture, 1:1 device-pixel aligned)
+    append_texture_exact(snapshot, m_board_texture, bx, by, bw, bh);
+
+    // 2. Highlight Last Move
+    for (const auto& [r, c] : m_last_move_squares) {
+        auto [vr, vc] = visual_to_logical(r, c);
+        append_color_rect(snapshot, 0.0f, 0.8f, 0.2f, 0.3f,
+                          bx + vc * sq_w, by + vr * sq_h, sq_w, sq_h);
+    }
+
+    // 3. Highlight Selected Square
+    if (m_select_row >= 0 && m_select_col >= 0) {
+        auto [vr, vc] = visual_to_logical(m_select_row, m_select_col);
+        append_color_rect(snapshot, 0.0f, 1.0f, 0.0f, 0.2f,
+                          bx + vc * sq_w, by + vr * sq_h, sq_w, sq_h);
+    }
+
+    // 4. Valid Destination Dots / Capture Boxes
+    for (const auto& target : m_legal_targets) {
+        auto [vr, vc] = visual_to_logical(target.row, target.col);
+        const auto& tex = target.is_capture ? m_legal_capture_texture : m_legal_dot_texture;
+        append_texture_exact(snapshot, tex, bx + vc * sq_w, by + vr * sq_h, sq_w, sq_h);
+    }
+
+    // 4b. Drop preview highlight while a piece is held
+    if (m_lifted && m_hover_row >= 0 && m_hover_col >= 0) {
+        auto [hvr, hvc] = visual_to_logical(m_hover_row, m_hover_col);
+        append_color_rect(snapshot, 0.35f, 0.35f, 0.35f, 0.38f,
+                          bx + hvc * sq_w, by + hvr * sq_h, sq_w, sq_h);
+    }
+
+    // 4c. File and rank labels (16 tiny cached glyph textures, over highlights and under pieces)
+    for (const auto& g : m_coord_glyphs) {
+        if (g.texture) {
+            append_texture_exact(snapshot, g.texture, bx + g.rel_x, by + g.rel_y, g.width, g.height);
+        }
+    }
+
+    // 5. Fading pieces (vanished during position jump animation)
+    const bool sliding = animation_running();
+    double ease = 0.0;
+    if (sliding) {
+        ease = m_anim_progress;
+        ease = ease * ease * (3.0 - 2.0 * ease);
+    }
+    if (sliding && !m_anim_fadings.empty()) {
+        snapshot->push_opacity(1.0 - ease);
+        for (const auto& fading : m_anim_fadings) {
+            if (fading.id == PieceNone) continue;
+            append_texture_exact(snapshot, m_piece_textures[fading.id],
+                                 bx + fading.vcol * sq_w, by + fading.vrow * sq_h, sq_w, sq_h);
+        }
+        snapshot->pop();
+    }
+
+    // 6. Stationary Pieces
+    auto is_animated_destination = [this](int vr, int vc) {
+        for (const auto& anim : m_anim_pieces) {
+            if (anim.to_vrow == vr && anim.to_vcol == vc) return true;
+        }
+        return false;
+    };
+
+    for (int vr = 0; vr < 8; ++vr) {
+        for (int vc = 0; vc < 8; ++vc) {
+            if (sliding && is_animated_destination(vr, vc)) continue;
+
+            auto [lr, lc] = visual_to_logical(vr, vc);
+            if (m_lifted && lr == m_press_row && lc == m_press_col) continue;
+
+            const PieceId pid = m_board_pieces[lr][lc];
+            if (pid == PieceNone) continue;
+
+            append_texture_exact(snapshot, m_piece_textures[pid],
+                                 bx + vc * sq_w, by + vr * sq_h, sq_w, sq_h);
+        }
+    }
+
+    // 7. Animated gliding pieces (rook first, king last on castling)
+    if (sliding) {
+        for (const auto& anim : m_anim_pieces) {
+            if (anim.id == PieceNone) continue;
+            const float interp_vrow = static_cast<float>(anim.from_vrow + (anim.to_vrow - anim.from_vrow) * ease);
+            const float interp_vcol = static_cast<float>(anim.from_vcol + (anim.to_vcol - anim.from_vcol) * ease);
+            append_texture_linear(snapshot, m_piece_textures[anim.id],
+                                  bx + interp_vcol * sq_w, by + interp_vrow * sq_h, sq_w, sq_h);
+        }
+    }
+
+    // 7b. Lifted / dragged piece following the pointer
+    if (m_lifted && m_press_row >= 0 && m_press_col >= 0) {
+        const PieceId pid = m_board_pieces[m_press_row][m_press_col];
+        if (pid != PieceNone) {
+            append_texture_linear(snapshot, m_piece_textures[pid],
+                                  static_cast<float>(m_drag_x) - sq_w * 0.5f,
+                                  static_cast<float>(m_drag_y) - sq_h * 0.5f,
+                                  sq_w, sq_h);
+        }
+    }
+
+    // 8. Suggestion arrows (single cached texture when arrows are active)
+    if (m_arrows_texture) {
+        append_texture_exact(snapshot, m_arrows_texture, bx, by, bw, bh);
+    }
+
+    // 9. Move classification badge at the top-right corner of the destination square
+    if (m_annotation != MoveAnnotation::None && m_annotation_square.size() == 2 && m_annotation_texture) {
+        auto [arow, acol] = algebraic_to_logical(m_annotation_square);
+        if (arow >= 0 && arow < 8 && acol >= 0 && acol < 8) {
+            auto [vr, vc] = visual_to_logical(arow, acol);
+            const float badge_size = sq_w * 0.36f;
+            const float badge_h = badge_size + sq_h * 0.04f;
+            const float badge_x = bx + std::min((vc + 1) * sq_w - badge_size * 0.85f,
+                                                8.0f * sq_w - badge_size);
+            const float badge_y = by + std::max(vr * sq_h - badge_size * 0.15f, 0.0f);
+            if (sliding) {
+                snapshot->push_opacity(ease);
+                append_texture_linear(snapshot, m_annotation_texture, badge_x, badge_y, badge_size, badge_h);
+                snapshot->pop();
+            } else {
+                append_texture_linear(snapshot, m_annotation_texture, badge_x, badge_y, badge_size, badge_h);
+            }
+        }
+    }
 }
 
 double ChessboardWidget::draw_clock_badge(const Cairo::RefPtr<Cairo::Context>& cr,
@@ -1502,7 +1945,7 @@ double ChessboardWidget::draw_clock_badge(const Cairo::RefPtr<Cairo::Context>& c
 
 void ChessboardWidget::draw_captured_row(const Cairo::RefPtr<Cairo::Context>& cr,
                                          const std::vector<std::string>& pieces, int lead,
-                                         double board_left, double board_right, double y_top) {
+                                         double board_left, double board_right, double y_top) const {
     if (pieces.empty() && lead <= 0) return;
 
     // The lead is the only text in the row, and it always sits at its right end, past the pieces.
@@ -1558,45 +2001,6 @@ void ChessboardWidget::draw_captured_row(const Cairo::RefPtr<Cairo::Context>& cr
         cr->set_source_rgb(0.27, 0.27, 0.27);
         cr->move_to(x + kCapturedBadgeGap, baseline);
         cr->show_text(badge);
-    }
-    cr->restore();
-}
-
-void ChessboardWidget::draw_coordinates(const Cairo::RefPtr<Cairo::Context>& cr,
-                                        double sq_w, double sq_h) const {
-    // A dark grey on the light squares and a light one on the dark squares: a single mid grey would
-    // wash out against one of the two wood tones, while a pair stays legible and still quiet.
-    const auto set_grey = [&cr](bool dark_square) {
-        if (dark_square) cr->set_source_rgba(0.95, 0.95, 0.95, 0.50);
-        else cr->set_source_rgba(0.30, 0.30, 0.30, 0.55);
-    };
-
-    cr->save();
-    cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL,
-                         Cairo::ToyFontFace::Weight::BOLD);
-    cr->set_font_size(sq_h * 0.19);
-    const double inset = sq_h * 0.06;
-
-    // The bottom rank and the left file are the board as it is displayed, so a flip moves the labels
-    // with the squares they name and reverses the letters and numbers.
-    for (int vc = 0; vc < 8; ++vc) {
-        const std::string letter(1, static_cast<char>('a' + (m_is_flipped ? 7 - vc : vc)));
-        const auto [row, col] = visual_to_logical(7, vc);
-        Cairo::TextExtents ext;
-        cr->get_text_extents(letter, ext);
-        set_grey((row + col) % 2 == 1);
-        cr->move_to((vc + 1) * sq_w - inset - ext.width,
-                    8 * sq_h - inset - (ext.y_bearing + ext.height));
-        cr->show_text(letter);
-    }
-    for (int vr = 0; vr < 8; ++vr) {
-        const std::string number = std::to_string(m_is_flipped ? vr + 1 : 8 - vr);
-        const auto [row, col] = visual_to_logical(vr, 0);
-        Cairo::TextExtents ext;
-        cr->get_text_extents(number, ext);
-        set_grey((row + col) % 2 == 1);
-        cr->move_to(inset, vr * sq_h + inset - ext.y_bearing);
-        cr->show_text(number);
     }
     cr->restore();
 }
