@@ -191,6 +191,11 @@ pasted PGN is read into the same move tree.
     keyboard-selected move is scrolled into view; a clicked one already is. The keys only emit a step
     request; `AnalyzeTab::step_move()` owns the tree navigation, and the move list's and plot's own
     controllers call the same place, so every surface moves the position identically.
+  - **Mouse wheel.** With the pointer over the analysis board, wheel up selects the previous move and
+    wheel down the next, exactly like Left/Right. A vertical `EventControllerScroll` with `DISCRETE`
+    turns each mouse notch or trackpad gesture into whole units; one event moves one ply and is
+    consumed, so the board never scrolls its container. The wheel deliberately belongs to the board,
+    not the whole tab, leaving the engine list and PGN/move-list scrolling alone.
   - **Stepping clicks.** Selecting a move exactly one ply from the current one plays its sound through
     `sound-player` — `check_state_from_fen(node->fen)` picks the mate clip on 2, the check clip on 1,
     else the capture clip from `x` in the node's SAN, else the move clip. A jump of several plies is

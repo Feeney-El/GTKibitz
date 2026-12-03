@@ -9,6 +9,7 @@
 #include <gdk/gdkkeysyms.h>
 #include <gdkmm/display.h>
 #include <gtk/gtk.h>
+#include <gtkmm/eventcontrollerscroll.h>
 
 #include <algorithm>
 #include <cctype>
@@ -628,6 +629,16 @@ AnalyzeTab::AnalyzeTab() {
 
     m_board_analyze.signal_move_played().connect(
         sigc::mem_fun(*this, &AnalyzeTab::on_board_move_played));
+
+    // Wheel over the board steps through the same tree as Left/Right. DISCRETE makes a mouse
+    // notch or a completed trackpad gesture emit one unit instead of a flood of fractional deltas.
+    auto board_scroll = Gtk::EventControllerScroll::create();
+    board_scroll->set_flags(Gtk::EventControllerScroll::Flags::VERTICAL |
+                            Gtk::EventControllerScroll::Flags::DISCRETE);
+    board_scroll->signal_scroll().connect(
+        sigc::mem_fun(*this, &AnalyzeTab::on_board_scroll), false);
+    m_board_analyze.add_controller(board_scroll);
+
     m_eval_dispatcher.connect(sigc::mem_fun(*this, &AnalyzeTab::on_evaluation_finished));
     m_eval_plot.signal_ply_clicked().connect(sigc::mem_fun(*this, &AnalyzeTab::on_plot_ply_clicked));
     // Both surfaces ask the tab to move; the tab owns the tree and the list's scroll position.
@@ -1341,6 +1352,14 @@ void AnalyzeTab::on_remove_from(MoveNode* node) {
     reset_plot_history();
     show_status(m_pgn_status, "Removed " + std::to_string(removed) + " plies.", true);
     on_move_selected(parent);
+}
+
+// Wheel up/down over the analysis board is the same navigation as Left/Right. The controller is
+// discrete, so dy is a whole number of notches; one event still moves only one ply, like one key press.
+bool AnalyzeTab::on_board_scroll(double /*dx*/, double dy) {
+    if (!get_mapped() || dy == 0.0) return false;
+    step_move(dy < 0.0 ? -1 : 1);
+    return true;
 }
 
 // The tree decides the neighbour: the parent (including the loaded/start position at the root)

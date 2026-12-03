@@ -160,9 +160,11 @@ protected:
     void on_copy_fen(MoveNode* node);
     void on_remove_from(MoveNode* node);
     // One step back (-1) or forward (+1) through the move tree; shared by the move list, the
-    // evaluation plot and the tab's own key controller, so Left/Right mean the same thing wherever
-    // the keyboard focus is.
+    // evaluation plot, the board wheel and the tab's own key controller, so every input means the
+    // same thing wherever the keyboard focus is.
     void step_move(int delta);
+    // Wheel up/down over the analysis board is Left/Right. Discrete events keep one notch to one ply.
+    bool on_board_scroll(double dx, double dy);
     // Left/Right for the whole window, gated on this tab being the visible page: with no focused
     // widget GTK delivers a key to the window, not to a descendant, so a controller on the tab alone
     // would miss the common "clicked the board" case. Installed once, on the first map.
