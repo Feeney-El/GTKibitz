@@ -1,5 +1,7 @@
 #include "sound_player.h"
 
+#include <vector>
+
 #include <glib.h>
 #include <glibmm/spawn.h>
 
@@ -11,7 +13,6 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
-#include <vector>
 
 #include <windows.h>
 #include <mmsystem.h>
@@ -19,6 +20,8 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mferror.h>
+#elif !defined(__APPLE__)
+#include <sys/wait.h>
 #endif
 
 namespace {
@@ -266,21 +269,114 @@ private:
 };
 #endif
 
-// The platform seam for the non-Windows path: the command that plays `file`, or empty where there
-// is no player yet. macOS has afplay on every machine and it decodes the shipped mp3 clips.
-std::string player_command(const std::string& file) {
+#if !defined(_WIN32) && !defined(__APPLE__)
+std::string find_program(const char* name) {
+    gchar* path = g_find_program_in_path(name);
+    if (!path) return {};
+    std::string result(path);
+    g_free(path);
+    return result;
+}
+
+bool paplay_supports_mp3(const std::string& paplay_path) {
+    try {
+        std::string stdout_str;
+        int wait_status = 0;
+        Glib::spawn_sync("",
+                         std::vector<std::string>{paplay_path, "--list-file-formats"},
+                         Glib::SpawnFlags::STDERR_TO_DEV_NULL,
+                         {},
+                         &stdout_str,
+                         nullptr,
+                         &wait_status);
+        return WIFEXITED(wait_status) && WEXITSTATUS(wait_status) == 0 &&
+               (stdout_str.find("MPEG") != std::string::npos ||
+                stdout_str.find("m1a") != std::string::npos);
+    } catch (const Glib::Error&) {
+        return false;
+    }
+}
+
+bool has_pipewire_socket() {
+    const char* remote = g_getenv("PIPEWIRE_REMOTE");
+    if (remote && *remote != '\0') return true;
+    const char* runtime_dir = g_get_user_runtime_dir();
+    if (!runtime_dir) return false;
+    const std::string sock = std::string(runtime_dir) + "/pipewire-0";
+    return g_file_test(sock.c_str(), G_FILE_TEST_EXISTS);
+}
+
+bool has_pulse_socket() {
+    const char* server = g_getenv("PULSE_SERVER");
+    if (server && *server != '\0') return true;
+    const char* runtime_dir = g_get_user_runtime_dir();
+    if (!runtime_dir) return false;
+    const std::string sock = std::string(runtime_dir) + "/pulse/native";
+    return g_file_test(sock.c_str(), G_FILE_TEST_EXISTS);
+}
+
+// Resolves once to the argv prefix of the first usable Linux MP3 player, or empty if none exists.
+const std::vector<std::string>& linux_player_prefix() {
+    static const std::vector<std::string> prefix = []() -> std::vector<std::string> {
+        const std::string paplay = find_program("paplay");
+        const bool paplay_checked_no_mp3 = !paplay.empty() && !paplay_supports_mp3(paplay);
+        const bool libsndfile_has_mp3 = !paplay.empty() && !paplay_checked_no_mp3;
+
+        // Prefer PipeWire's native pw-play when PipeWire is running and libsndfile supports MP3.
+        if (!paplay_checked_no_mp3 && has_pipewire_socket()) {
+            if (const std::string pw_play = find_program("pw-play"); !pw_play.empty()) {
+                return {pw_play};
+            }
+        }
+
+        // PulseAudio (and pipewire-pulse) player when libsndfile >= 1.1 supports MP3.
+        if (libsndfile_has_mp3 && has_pulse_socket()) {
+            return {paplay};
+        }
+
+        // Standalone decoders that do not rely on libsndfile MP3 support.
+        if (const std::string mpg123 = find_program("mpg123"); !mpg123.empty()) {
+            return {mpg123, "-q"};
+        }
+        if (const std::string ffplay = find_program("ffplay"); !ffplay.empty()) {
+            return {ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet"};
+        }
+        if (const std::string mpv = find_program("mpv"); !mpv.empty()) {
+            return {mpv, "--no-video", "--really-quiet"};
+        }
+        if (const std::string gst_play = find_program("gst-play-1.0"); !gst_play.empty()) {
+            return {gst_play, "--quiet"};
+        }
+
+        // Fallback if audio sockets live in a non-standard location.
+        if (libsndfile_has_mp3) {
+            return {paplay};
+        }
+        if (!paplay_checked_no_mp3) {
+            if (const std::string pw_play = find_program("pw-play"); !pw_play.empty()) {
+                return {pw_play};
+            }
+        }
+        return {};
+    }();
+    return prefix;
+}
+#endif
+
+// The platform seam for the non-Windows path: the argv that plays `file`, or empty where no
+// player is available.
+std::vector<std::string> player_argv(const std::string& file) {
 #if defined(__APPLE__)
-    gchar* quoted = g_shell_quote(file.c_str());
-    const std::string command = "/usr/bin/afplay " + std::string(quoted);
-    g_free(quoted);
-    return command;
+    return {"/usr/bin/afplay", file};
 #elif defined(_WIN32)
     (void)file;
     return {};
 #else
-    // Linux: its player goes here (mpg123, ffplay, paplay). Silent until then.
-    (void)file;
-    return {};
+    const auto& prefix = linux_player_prefix();
+    if (prefix.empty()) return {};
+    std::vector<std::string> argv = prefix;
+    argv.push_back(file);
+    return argv;
 #endif
 }
 
@@ -294,6 +390,8 @@ SoundPlayer& SoundPlayer::instance() {
 void SoundPlayer::warmup() {
 #if defined(_WIN32)
     (void)Win32AudioWorker::instance();
+#elif !defined(__APPLE__)
+    (void)linux_player_prefix();
 #endif
 }
 
@@ -312,11 +410,15 @@ void SoundPlayer::play(const std::string& file) const {
     else if (file == kMateSound) clip = SoundClip::Mate;
     if (clip != SoundClip::None) Win32AudioWorker::instance().trigger(clip);
 #else
-    const std::string command = player_command(file);
-    if (command.empty()) return;
+    if (!g_file_test(file.c_str(), G_FILE_TEST_IS_REGULAR)) return;
+    const std::vector<std::string> argv = player_argv(file);
+    if (argv.empty()) return;
     try {
         // GLib double-forks, so the player is not a child of this process and nothing waits on it.
-        Glib::spawn_command_line_async(command);
+        Glib::spawn_async("",
+                          argv,
+                          Glib::SpawnFlags::STDOUT_TO_DEV_NULL |
+                              Glib::SpawnFlags::STDERR_TO_DEV_NULL);
     } catch (const Glib::Error&) {
         // A missing or broken player is not the board's problem.
     }

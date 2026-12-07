@@ -26,15 +26,16 @@ through a game.
 
 ## Decisions
 
-- **Fire-and-forget through the platform player.** `Glib::spawn_command_line_async` double-forks, so
-  the player is not a child this process reaps and the GUI thread never blocks — a move must never
-  wait for a sound. The file path is quoted with `g_shell_quote`.
+- **Fire-and-forget through the platform player.** `Glib::spawn_async` double-forks with stdout and
+  stderr redirected to `/dev/null`, so the player is not a child this process reaps and the GUI
+  thread never blocks — a move must never wait for a sound.
 - **Two platform seams.** On Windows, a dedicated background worker decodes all four short MP3s
   once at startup into raw 44.1 kHz 16-bit stereo PCM via Windows Media Foundation (trimming the
   ~36 ms MP3 encoder delay) and plays them directly from RAM through a pre-opened `waveOut` device
   (`WAVE_MAPPER`), giving ~1 ms latency without blocking the UI thread and with zero third-party
-  dependencies. Elsewhere `player_command()` names the detached player: `/usr/bin/afplay <file>` on
-  macOS, which every Mac has and which decodes these mp3s, still empty on Linux, which stays silent.
+  dependencies. Elsewhere `player_argv()` names the detached player: `/usr/bin/afplay <file>` on
+  macOS, and on Linux the first usable installed MP3 player discovered once at startup (`pw-play`,
+  `paplay` when its `libsndfile` supports MP3, `mpg123`, `ffplay`, `mpv`, or `gst-play-1.0`).
 - **One clip per move, chosen by what the move did.** Mate wins over check, check over capture,
   capture over a quiet move: `move-check.mp3` and `game-end.mp3` each open with the move click, so
   they replace it rather than stacking on it. A castle and a promotion use the move clip;
@@ -47,8 +48,8 @@ through a game.
 
 ## Known limitations
 
-- Linux is silent: its player is not written yet. Windows pre-decodes the mp3s through Media
-  Foundation and plays them via `waveOut`, macOS through `afplay`.
+- On Linux, playback requires one of the supported system players (`pw-play`, `paplay` with MP3
+  support, `mpg123`, `ffplay`, `mpv`, or `gst-play-1.0`); a machine with none of them stays silent.
 - A capture that gives check or mate sounds only as that check or mate; the capture cue is not
   layered under it.
 - Checkmate is the only game end with a cue. A stalemate or any draw is silent, and the app has no
