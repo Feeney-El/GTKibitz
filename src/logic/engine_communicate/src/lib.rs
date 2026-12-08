@@ -215,7 +215,7 @@ pub extern "C" fn chess_engine_send(engine: *mut ChessEngine, content: *const c_
         Ok(s) => s,
         Err(_) => return -1,
     };
-    println!("Sending to engine: {} (println by rust lib file)", content_str);
+    // println!("Sending to engine: {} (println by rust lib file)", content_str);
 
     let engine = unsafe {
         &*engine

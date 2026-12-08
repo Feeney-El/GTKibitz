@@ -47,9 +47,8 @@ engine before it is saved (`src/engines/engine_probe.{h,cpp}`).
 
 ## Decisions
 
-- **Seeded on first run.** When the file is missing, it is created with the engines the app already used:
-  Patricia-5 (and Lc0 with the Maia 1100 weights, whose `go` is `go nodes 1`) on macOS, Raphael on Windows,
-  and `patricia_v3` on Linux.
+- **Empty engine list on first run.** When `config.json` is missing, it is created with an empty
+  `engines` array and the default `fresca` piece set; users add engines through Setup.
 - **A broken file is never overwritten.** If `config.json` does not parse, the registry is empty, `error()`
   says so, and `save()` refuses. The Setup tab shows the message and disables Add. The user keeps their
   data and can repair it by hand.

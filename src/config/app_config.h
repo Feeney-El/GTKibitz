@@ -44,9 +44,8 @@ class AppConfig {
 public:
     static AppConfig& instance();
 
-    // Reads the file, or creates it with the seeded engines when it is missing. Returns false
-    // when the file exists but cannot be read; the engines are then empty and save() refuses to
-    // overwrite the file.
+    // Reads the file, or creates an empty config when it is missing. Returns false when the file
+    // exists but cannot be read; the engines are then empty and save() refuses to overwrite it.
     bool load();
     bool save();
 
@@ -81,7 +80,6 @@ public:
 
 private:
     AppConfig();
-    void seed_defaults();
     // Fills in a palette colour for entries imported from an older config.json.
     // Returns true when at least one entry was given a default colour.
     bool fill_missing_colors();

@@ -96,22 +96,6 @@ AppConfig& AppConfig::instance() {
 
 AppConfig::AppConfig() : m_path(GTK_BOARD_CONFIG_PATH) {}
 
-void AppConfig::seed_defaults() {
-    m_engines.clear();
-#if defined(_WIN32)
-    m_engines.push_back({"Raphael-4.2.0", "C:/Users/wangt/Documents/engine/Raphael-4.2.0-Windows-avx2.exe", {}, "go depth {depth}", kPalette[0]});
-#elif defined(__APPLE__)
-    m_engines.push_back({"Patricia-5", "/Users/tao/Documents/Patricia-5/engine/patricia", {}, "go depth {depth}", kPalette[0]});
-    // Maia 1100 is Lc0 with the Maia weights; its strength is in the weights, and a single node
-    // returns the raw policy move.
-    m_engines.push_back({"Maia 1100 (Lc0)", "/Users/tao/Documents/lc0/build/release/lc0",
-                         {{"WeightsFile", "/Users/tao/Documents/lc0/build/release/maia-1100.pb.gz"}},
-                         "go nodes 1", kPalette[1]});
-#else
-    m_engines.push_back({"patricia_v3", "/home/wt/Documents/patricia-v3/patricia_v3", {}, "go depth {depth}", kPalette[0]});
-#endif
-}
-
 bool AppConfig::is_hex_color(const std::string& color) const {
     if (color.size() != 7 || color[0] != '#') return false;
     return std::all_of(color.begin() + 1, color.end(), [](unsigned char c) {
@@ -137,7 +121,6 @@ bool AppConfig::load() {
     m_piece_set = kDefaultPieceSet;
 
     if (!fs::exists(m_path)) {
-        seed_defaults();
         return save();
     }
 
