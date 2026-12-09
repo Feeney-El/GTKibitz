@@ -144,7 +144,9 @@ void PlayerCard::install_css() {
         "  border-color: #1f1f1f;"
         "  color: #ffffff;"
         "}"
-    );
+        // Breeze's negative margins on scrollbar sliders produce -2px minimum
+        // sizes in GTK 4.18. Keep the theme's colours without the invalid size.
+        "scrollbar slider { margin: 0; }");
 
     Gtk::StyleContext::add_provider_for_display(
         display, css, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
