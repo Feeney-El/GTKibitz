@@ -7,6 +7,7 @@
 #include <string>
 
 #include <gdkmm/cursor.h>
+#include <gdkmm/general.h>
 #include <gdk/gdkkeysyms.h>
 #include <gtkmm/eventcontrollerfocus.h>
 #include <gtkmm/eventcontrollerkey.h>
@@ -26,10 +27,17 @@ std::string pawns_label(int centipawns) {
     return buf;
 }
 
-// Centred grey message in the plot area, for the states with nothing to draw yet.
-void plot_message(const Cairo::RefPtr<Cairo::Context>& cr, const std::string& text, double left,
-                  double plot_w, double top, double plot_h) {
-    cr->set_source_rgb(0.4, 0.4, 0.4);
+// Secondary text and guide marks are derived from the theme foreground so they
+// remain visible without embedding a light/dark palette in the custom plot.
+Gdk::RGBA with_alpha(Gdk::RGBA color, double alpha) {
+    color.set_alpha(alpha);
+    return color;
+}
+
+// Centred theme-colored message in the plot area, for the states with nothing to draw yet.
+void plot_message(const Cairo::RefPtr<Cairo::Context>& cr, const Gdk::RGBA& color,
+                  const std::string& text, double left, double plot_w, double top, double plot_h) {
+    Gdk::Cairo::set_source_rgba(cr, color);
     Cairo::TextExtents ext;
     cr->get_text_extents(text, ext);
     cr->move_to(left + (plot_w - ext.width) / 2.0, top + plot_h / 2.0);
@@ -39,6 +47,7 @@ void plot_message(const Cairo::RefPtr<Cairo::Context>& cr, const std::string& te
 
 EvalPlotWidget::EvalPlotWidget() {
     set_size_request(-1, 180);
+    add_css_class("view");
     // The chart is a board control too: once it has focus, Left/Right step through the game like
     // the move list. It is not a text view, so it needs focusability explicitly.
     set_focusable(true);
@@ -143,12 +152,15 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
     m_layout.valid = false;
     if (width <= 0 || height <= 0) return;
 
-    cr->set_source_rgb(1.0, 1.0, 1.0);
-    cr->paint();
+    const Gdk::RGBA foreground = get_color();
+    const Gdk::RGBA secondary = with_alpha(foreground, 0.72);
+    const Gdk::RGBA guide = with_alpha(foreground, 0.5);
+    const Gdk::RGBA current_guide = with_alpha(foreground, 0.8);
+    const Gdk::RGBA hover_guide = with_alpha(foreground, 0.35);
 
-    // Focus ring at the edge, away from the axes' margins, so it survives the early returns below.
+    // Focus ring at the edge, away from the axes' margins, so it survives early returns below.
     if (m_has_focus) {
-        cr->set_source_rgba(0.10, 0.45, 0.91, 0.9);
+        Gdk::Cairo::set_source_rgba(cr, foreground);
         cr->set_line_width(2.0);
         cr->rectangle(1.0, 1.0, width - 2.0, height - 2.0);
         cr->stroke();
@@ -162,7 +174,7 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
     cr->set_font_size(10.0);
 
     if (m_curves.empty()) {
-        plot_message(cr, "Press Evaluation on an engine card", left, plot_w, top, plot_h);
+        plot_message(cr, secondary, "Press Evaluation on an engine card", left, plot_w, top, plot_h);
         return;
     }
 
@@ -178,7 +190,7 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
         }
     }
     if (point_count == 0) {
-        plot_message(cr, "No scores yet", left, plot_w, top, plot_h);
+        plot_message(cr, secondary, "No scores yet", left, plot_w, top, plot_h);
         return;
     }
     // The axis reaches the selected ply, so its line is on the chart even past the last score.
@@ -198,7 +210,7 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
         const std::string label = pawns_label(v);
         Cairo::TextExtents ext;
         cr->get_text_extents(label, ext);
-        cr->set_source_rgb(0.3, 0.3, 0.3);
+        Gdk::Cairo::set_source_rgba(cr, secondary);
         cr->move_to(left - ext.width - 6.0, y + 3.0);
         cr->show_text(label);
     }
@@ -208,14 +220,14 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
         const std::string label = std::to_string(ply);
         Cairo::TextExtents ext;
         cr->get_text_extents(label, ext);
-        cr->set_source_rgb(0.3, 0.3, 0.3);
+        Gdk::Cairo::set_source_rgba(cr, secondary);
         cr->move_to(x_of(ply) - ext.width / 2.0, height - 6.0);
         cr->show_text(label);
     }
 
     const double zero_y = y_of(0);
 
-    cr->set_source_rgba(0.0, 0.0, 0.0, 0.5);
+    Gdk::Cairo::set_source_rgba(cr, guide);
     cr->set_line_width(0.5);
     cr->move_to(left, zero_y);
     cr->line_to(left + plot_w, zero_y);
@@ -224,8 +236,8 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
     for (const auto& curve : m_curves) {
         if (curve.points.empty()) continue;
 
-        cr->set_source_rgba(curve.color.get_red(), curve.color.get_green(), curve.color.get_blue(),
-                            curve.color.get_alpha());
+        Gdk::RGBA curve_color = curve.color;
+        Gdk::Cairo::set_source_rgba(cr, curve_color);
         cr->set_line_width(1.5);
         for (size_t i = 0; i < curve.points.size(); ++i) {
             const double x = x_of(curve.points[i].first);
@@ -244,7 +256,8 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
     // The selected ply: a solid line, following the move list selection.
     if (m_current_ply >= 0) {
         const double cx = x_of(m_current_ply);
-        cr->set_source_rgba(0.0, 0.0, 0.0, 0.8);
+        Gdk::RGBA selected_color = current_guide;
+        Gdk::Cairo::set_source_rgba(cr, selected_color);
         cr->set_line_width(1.5);
         cr->move_to(cx, top);
         cr->line_to(cx, top + plot_h);
@@ -254,7 +267,8 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
     // Hovered ply: a thin vertical guide, and a ring on each curve's point at that ply.
     if (m_hover_ply >= 0) {
         const double hx = x_of(m_hover_ply);
-        cr->set_source_rgba(0.0, 0.0, 0.0, 0.35);
+        Gdk::RGBA hover_color = hover_guide;
+        Gdk::Cairo::set_source_rgba(cr, hover_color);
         cr->set_line_width(1.0);
         cr->move_to(hx, top);
         cr->line_to(hx, top + plot_h);
@@ -263,8 +277,9 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
         for (const auto& curve : m_curves) {
             for (const auto& [ply, cp] : curve.points) {
                 if (ply != m_hover_ply) continue;
-                cr->set_source_rgba(curve.color.get_red(), curve.color.get_green(),
-                                    curve.color.get_blue(), 1.0);
+                Gdk::RGBA curve_color = curve.color;
+                curve_color.set_alpha(1.0);
+                Gdk::Cairo::set_source_rgba(cr, curve_color);
                 cr->set_line_width(2.0);
                 cr->arc(hx, y_of(cp), 5.0, 0.0, kTwoPi);
                 cr->stroke();

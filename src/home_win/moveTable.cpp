@@ -49,28 +49,27 @@ void MoveTable::install_css() {
     auto css = Gtk::CssProvider::create();
     css->load_from_data(
         ".move-table {"
-        "  border: 1px solid #d0d0d0;"
+        "  border: 1px solid @borders;"
         "  border-radius: 8px;"
-        "  background: #ffffff;"
+        "  background: @theme_base_color;"
         "}"
         ".move-table-header {"
-        "  background: #f6f6f6;"
-        "  border-bottom: 1px solid #e6e6e6;"
+        "  background: @theme_bg_color;"
+        "  border-bottom: 1px solid @borders;"
         "  border-top-left-radius: 8px;"
         "  border-top-right-radius: 8px;"
         "  padding: 5px 8px;"
         "}"
-        ".move-table-head { font-size: 11px; font-weight: 600; color: #6b6b6b; }"
+        ".move-table-head { font-size: 11px; font-weight: 600; color: @theme_fg_color; }"
         ".move-table-body { padding: 3px 0; }"
         ".move-table-row { padding: 0 8px; min-height: 22px; }"
-        ".move-table-row-zebra { background: #fafafa; }"
-        ".move-table-num { color: #9a9a9a; font-size: 11px; }"
+        ".move-table-row-zebra { background: @theme_bg_color; }"
+        ".move-table-num { color: @theme_fg_color; font-size: 11px; }"
         // Every move cell carries the same padding, so highlighting one does not
         // change its width and the columns cannot shift.
-        ".move-table-san { padding: 0 4px; border-radius: 4px; color: #1f1f1f; }"
-        // The current move reads as the same fact the green squares on the board
-        // show.
-        ".move-table-current { background: #e3f3e7; color: #14532d; font-weight: bold; }"
+        ".move-table-san { padding: 0 4px; border-radius: 4px; color: @theme_text_color; }"
+        // Current-move styling follows the theme's selected-state colors.
+        ".move-table-current { background: @theme_selected_bg_color; color: @theme_selected_fg_color; font-weight: bold; }"
     );
 
     Gtk::StyleContext::add_provider_for_display(
