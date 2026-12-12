@@ -1609,7 +1609,24 @@ void ChessboardWidget::ensure_eval_label_texture(double tex_scale) {
     cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL,
                          Cairo::ToyFontFace::Weight::BOLD);
     cr->set_font_size(11.0);
-    cr->set_source_rgb(0.2, 0.2, 0.2);
+
+    // A filled pill, like the clock badge: the score sits above or below the bar on the window
+    // background, which is black in a dark theme, so its text needs its own contrasting colour.
+    // Black better -> black pill with white number; otherwise white pill with black number.
+    const bool black_better = m_evaluation < 0;
+    const double radius = std::min(3.5, std::min(w_logical, h_logical) / 2.0);
+    cr->begin_new_sub_path();
+    cr->arc(w_logical - radius, radius, radius, -M_PI / 2.0, 0.0);
+    cr->arc(w_logical - radius, h_logical - radius, radius, 0.0, M_PI / 2.0);
+    cr->arc(radius, h_logical - radius, radius, M_PI / 2.0, M_PI);
+    cr->arc(radius, radius, radius, M_PI, 1.5 * M_PI);
+    cr->close_path();
+    cr->set_source_rgb(black_better ? 0.0 : 1.0, black_better ? 0.0 : 1.0,
+                       black_better ? 0.0 : 1.0);
+    cr->fill();
+
+    cr->set_source_rgb(black_better ? 1.0 : 0.0, black_better ? 1.0 : 0.0,
+                       black_better ? 1.0 : 0.0);
     cr->move_to(kPad - ext.x_bearing, kPad - ext.y_bearing);
     cr->show_text(text);
 

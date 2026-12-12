@@ -155,7 +155,9 @@ the captured pieces (below).
   and the bar's drawn position: until the next score arrives the bar shows the previous position's value,
   then glides to the new one from where it is, not from zero.
 - The score label is drawn above the bar when White is ahead and below it otherwise. It reads the
-  pawn score with a sign, or `M<n>` when `set_evaluation(cp, mate, n)` was given a forced mate.
+  pawn score with a sign, or `M<n>` when `set_evaluation(cp, mate, n)` was given a forced mate. Its
+  pill uses a white background with a black number normally, and a black background with a white
+  number when Black is ahead (`cp < 0`), so the number stays legible on a dark window background.
 
 ## Captured pieces
 
