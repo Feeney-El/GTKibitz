@@ -9,8 +9,8 @@ references: [chessboard-widget]
 ## Responsibility
 
 `SoundPlayer` (`src/sound/sound_player.{h,cpp}`) is the app's only sound: it plays the four clips
-under `static/sound/chess.com/` — `move-self.mp3` for a quiet move, `capture.mp3` for one that took a
-piece, `move-check.mp3` for one that gave check and `game-end.mp3` for checkmate.
+under `static/sound/default/` — `move.mp3` for a quiet move, `take.mp3` for one that took a piece,
+`check.mp3` for one that gave check and `checkmate.mp3` for checkmate.
 `SoundPlayer::instance().play_move(capture, check, mate)` is the whole interface. Its callers are the
 chessboard widget, for every move played on a board, and the Analyze tab, for stepping one ply
 through a game.
@@ -37,8 +37,8 @@ through a game.
   macOS, and on Linux the first usable installed MP3 player discovered once at startup (`pw-play`,
   `paplay` when its `libsndfile` supports MP3, `mpg123`, `ffplay`, `mpv`, or `gst-play-1.0`).
 - **One clip per move, chosen by what the move did.** Mate wins over check, check over capture,
-  capture over a quiet move: `move-check.mp3` and `game-end.mp3` each open with the move click, so
-  they replace it rather than stacking on it. A castle and a promotion use the move clip;
+  capture over a quiet move: `check.mp3` and `checkmate.mp3` each open with the move click, so
+  they replace it rather than stacking on it. A castle and a promotion use `move.mp3`;
   `static/sound/lichess_standard/` is unused.
 - *Rejected:* `Gtk::MediaFile`. This GTK was built without a media backend, so it would play nothing.
   *Rejected:* GStreamer. A decoder plugin set is a heavy dependency for two clips, and the build
@@ -53,7 +53,7 @@ through a game.
 - A capture that gives check or mate sounds only as that check or mate; the capture cue is not
   layered under it.
 - Checkmate is the only game end with a cue. A stalemate or any draw is silent, and the app has no
-  resign, so `game-end.mp3` is never heard for those.
+  resign, so `checkmate.mp3` is never heard for those.
 - No volume control and no overlap handling: two fast moves start two players, which simply mix.
 - The clips are looked up relative to the working directory, like every other asset
   (`static/board/wood4.png`). Launched from elsewhere the board is silent rather than broken.

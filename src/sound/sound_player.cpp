@@ -26,10 +26,10 @@
 
 namespace {
 
-constexpr const char* kMoveSound = "static/sound/chess.com/move-self.mp3";
-constexpr const char* kCaptureSound = "static/sound/chess.com/capture.mp3";
-constexpr const char* kCheckSound = "static/sound/chess.com/move-check.mp3";
-constexpr const char* kMateSound = "static/sound/chess.com/game-end.mp3";
+constexpr const char* kMoveSound = "static/sound/default/move.mp3";
+constexpr const char* kCaptureSound = "static/sound/default/take.mp3";
+constexpr const char* kCheckSound = "static/sound/default/check.mp3";
+constexpr const char* kMateSound = "static/sound/default/checkmate.mp3";
 
 #if defined(_WIN32)
 constexpr DWORD kSampleRate = 44100;

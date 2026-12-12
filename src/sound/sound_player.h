@@ -2,8 +2,8 @@
 
 #include <string>
 
-// The board's move sounds: chess.com's move-self, capture, move-check and game-end mp3s under
-// static/sound/chess.com. Playing is fire-and-forget through the platform's own player, because the
+// The board's move sounds: the app's default move, capture, check and checkmate clips under
+// static/sound/default. Playing is fire-and-forget through the platform's own player, because the
 // GTK build this app runs on has no media backend and the app carries no audio dependency. A machine
 // without a player stays silent: the board never waits for, or fails on, a sound.
 class SoundPlayer {
