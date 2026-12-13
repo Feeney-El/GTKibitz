@@ -186,9 +186,9 @@ void MoveListView::show(MoveNode* root, const MoveNode* current) {
 
     if (root->children.empty()) {
         buffer->set_text("No moves yet.");
-        return;
+    } else {
+        build_line(buffer, root->children.front().get(), true, 0);
     }
-    build_line(buffer, root->children.front().get(), true, 0);
     m_rules.queue_draw();
 }
 

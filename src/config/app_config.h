@@ -38,7 +38,7 @@ struct EngineEntry {
     }
 };
 
-// config.json in the project folder. Every setting the app keeps lives here; the file is
+// config.json beside the running executable. Every setting the app keeps lives here; the file is
 // versioned so new sections can be added later.
 class AppConfig {
 public:

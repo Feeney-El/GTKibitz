@@ -4,14 +4,18 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <sstream>
+#include <vector>
 
-#ifndef GTK_BOARD_CONFIG_PATH
-#define GTK_BOARD_CONFIG_PATH "config.json"
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#elif defined(_WIN32)
+#include <windows.h>
 #endif
 
 namespace {
@@ -87,6 +91,40 @@ bool is_plain_directory_name(const std::string& name) {
     if (name.empty() || name == "." || name == "..") return false;
     return name.find('/') == std::string::npos && name.find('\\') == std::string::npos;
 }
+
+// config.json belongs beside the running executable, not in whatever directory happened to be
+// current at launch. Resolve the executable path once at startup; the fallback only applies on a
+// platform where that is not possible.
+fs::path executable_dir() {
+    std::error_code ec;
+
+#if defined(__linux__)
+    const fs::path exe = fs::read_symlink("/proc/self/exe", ec);
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::vector<char> buffer(size);
+    fs::path exe;
+    if (size > 0 && _NSGetExecutablePath(buffer.data(), &size) == 0) {
+        exe = fs::path(buffer.data());
+    }
+#elif defined(_WIN32)
+    std::vector<char> buffer(MAX_PATH);
+    const DWORD length = GetModuleFileNameA(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+    const fs::path exe = length > 0 && length < buffer.size()
+        ? fs::path(std::string(buffer.data(), length)) : fs::path();
+#else
+    fs::path exe;
+#endif
+
+    if (!exe.empty()) {
+        const fs::path canonical = fs::canonical(exe, ec);
+        if (!ec && !canonical.empty() && !canonical.parent_path().empty()) {
+            return canonical.parent_path();
+        }
+    }
+    return fs::current_path();
+}
 }
 
 AppConfig& AppConfig::instance() {
@@ -94,7 +132,7 @@ AppConfig& AppConfig::instance() {
     return config;
 }
 
-AppConfig::AppConfig() : m_path(GTK_BOARD_CONFIG_PATH) {}
+AppConfig::AppConfig() : m_path((executable_dir() / "config.json").string()) {}
 
 bool AppConfig::is_hex_color(const std::string& color) const {
     if (color.size() != 7 || color[0] != '#') return false;

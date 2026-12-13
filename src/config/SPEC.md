@@ -18,8 +18,9 @@ engine before it is saved (`src/engines/engine_probe.{h,cpp}`).
   not keep their own copy of it.
 - **The engine probe is not config.** It launches an engine and reads its `uci` reply, and it knows nothing
   about where the result is stored.
-- **The file lives in the project folder**, at `${CMAKE_SOURCE_DIR}/config.json`. CMake passes the path in
-  as `GTK_BOARD_CONFIG_PATH`. The file is git-ignored because it holds machine-specific paths.
+- **The file lives beside the running executable**, so launching the app from another working
+  directory still uses the same config. `AppConfig` resolves the executable path at startup and
+  appends `config.json`; the file is git-ignored because it holds machine-specific paths.
 
 ## Schema
 
@@ -65,7 +66,8 @@ engine before it is saved (`src/engines/engine_probe.{h,cpp}`).
 
 ## Known limitations
 
-- The path is fixed at build time. Moving the built app away from the project does not move the config.
+- The config is per executable directory. Copying the binary without its `config.json` starts with an
+  empty config rather than the original one.
 - Editing an engine's path or options is done by removing it and adding it again.
 - Per-engine settings include UCI `options`, the Play `go` command, the Analyze live/Evaluation limits,
   and the Analyze arrow colour.
