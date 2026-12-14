@@ -60,7 +60,7 @@ private:
     Layout m_layout;
     int m_hover_ply = -1;
     int m_current_ply = -1;
-    // Drawn as a ring while the chart owns the keyboard, so Left/Right have a visible target.
+    // The focus outline is drawn while the chart owns the keyboard, so Left/Right have a visible target.
     bool m_has_focus = false;
     sigc::signal<void(int)> m_ply_clicked;
     sigc::signal<void(int)> m_step_requested;

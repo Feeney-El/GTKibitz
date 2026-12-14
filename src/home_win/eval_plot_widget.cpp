@@ -16,7 +16,6 @@
 
 namespace {
 constexpr int kPlotCap = 1000;
-constexpr double kTwoPi = 6.283185307179586;
 // How far, in pixels, the pointer may be from a ply's x and still pick it.
 constexpr double kHitRadius = 12.0;
 
@@ -246,11 +245,6 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
             else cr->line_to(x, y);
         }
         cr->stroke();
-
-        for (const auto& [ply, cp] : curve.points) {
-            cr->arc(x_of(ply), y_of(cp), 2.5, 0.0, kTwoPi);
-            cr->fill();
-        }
     }
 
     // The selected ply: a solid line, following the move list selection.
@@ -264,7 +258,7 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
         cr->stroke();
     }
 
-    // Hovered ply: a thin vertical guide, and a ring on each curve's point at that ply.
+    // Hovered ply: a thin vertical guide suffices; the curves stay clean.
     if (m_hover_ply >= 0) {
         const double hx = x_of(m_hover_ply);
         Gdk::RGBA hover_color = hover_guide;
@@ -273,17 +267,5 @@ void EvalPlotWidget::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width,
         cr->move_to(hx, top);
         cr->line_to(hx, top + plot_h);
         cr->stroke();
-
-        for (const auto& curve : m_curves) {
-            for (const auto& [ply, cp] : curve.points) {
-                if (ply != m_hover_ply) continue;
-                Gdk::RGBA curve_color = curve.color;
-                curve_color.set_alpha(1.0);
-                Gdk::Cairo::set_source_rgba(cr, curve_color);
-                cr->set_line_width(2.0);
-                cr->arc(hx, y_of(cp), 5.0, 0.0, kTwoPi);
-                cr->stroke();
-            }
-        }
     }
 }
