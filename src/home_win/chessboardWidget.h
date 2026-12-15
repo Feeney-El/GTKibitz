@@ -59,6 +59,9 @@ public:
 
     // `animate` false places the pieces at once: a drag has already carried the piece to the square.
     bool play_move(const std::string& uci_move, bool animate = true); // Call this when the engine plays
+    // Removes the last move from this board's history and rebuilds the position from m_start_fen.
+    // Returns false when there is no move to undo.
+    bool undo_move();
     void flip_board();
     bool is_flipped() const { return m_is_flipped; }
     void clear_selection();

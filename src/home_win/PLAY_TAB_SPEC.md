@@ -90,6 +90,23 @@ Both colours use it, so their panels are identical by construction.
     a read, so the join could never complete).
   - Engine slots are guarded by one lock, and an engine is destroyed only after it has been cleared from
     its slot, so a shutdown never reaches an engine that has already been freed.
+- **Play starts the game from the position on the board.** Selecting an engine does not start a search
+  and human moves do not trigger an engine reply until Play is pressed; this also holds after Stop.
+  Play never resets the board, so moves made before Play (or preserved by Stop) are kept and the engine
+  receives their history in `position ... moves ...`. Clocks and card locking begin only once the game
+  is running; Stop pauses the clocks without clearing the position or move history.
+- **Stop kills every engine process without clearing the game.** The board, move list, clocks' remaining
+  time and player setup stay as they are; Play resumes from that position and relaunches an engine on
+  its next search.
+- **Restart is a fresh Play tab.** It kills the engines and hint worker, returns the board to the
+  standard start, clears the move list, resets the clocks/status, and unlocks the cards. Player and
+  engine choices are kept so the same game can be started again with Play.
+- **Undo rebuilds the board from its start FEN.** Against one human and one engine it removes the
+  human's latest move and everything after it, so the same side can replay; in other modes it removes
+  one ply. The scorebook follows the same removals and clocks reset for the replayed sequence.
+- **Hint runs through the side-to-move engine without playing a move.** It uses the side's Play
+  settings, draws the engine's best move as a blue arrow, and discards the result if the position
+  changes, Stop/Restart is pressed, or the search is cancelled. Any move clears the hint arrow.
 - **The engine receives the whole game, not a FEN snapshot.** Before each search the board builds
   `position fen <start FEN> moves <every UCI move>`, snapshots it on the GUI thread, and passes the
   copy to the engine worker. Replaying the moves is what lets the engine apply threefold repetition

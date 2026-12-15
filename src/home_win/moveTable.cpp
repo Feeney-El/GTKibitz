@@ -132,3 +132,38 @@ void MoveTable::append_move(const std::string& san) {
         adjustment->set_value(adjustment->get_upper());
     });
 }
+
+void MoveTable::remove_last_move() {
+    if (m_rows.empty()) return;
+
+    if (m_white_to_move) {
+        // The newest ply is Black's move in the open row.
+        Row& row = m_rows.back();
+        row.black->set_text("");
+        m_white_to_move = false;
+        if (m_current) m_current->remove_css_class("move-table-current");
+        m_current = row.white;
+        m_current->add_css_class("move-table-current");
+        return;
+    }
+
+    // The newest ply is White's move: drop the whole row and highlight the prior row's Black move.
+    if (m_current) m_current->remove_css_class("move-table-current");
+    m_current = nullptr;
+    Row row = m_rows.back();
+    m_body.remove(*row.box);
+    m_rows.pop_back();
+    m_white_to_move = true;
+    if (!m_rows.empty()) {
+        m_current = m_rows.back().black;
+        m_current->add_css_class("move-table-current");
+    }
+}
+
+void MoveTable::clear() {
+    if (m_current) m_current->remove_css_class("move-table-current");
+    m_current = nullptr;
+    for (const Row& row : m_rows) m_body.remove(*row.box);
+    m_rows.clear();
+    m_white_to_move = true;
+}

@@ -15,12 +15,13 @@ void GameClock::reset(bool enabled, ClockSetting white, ClockSetting black) {
     m_remaining[1] = black.initial_ms;
     m_moved[0] = m_moved[1] = false;
     m_started = false;
+    m_paused = false;
     m_over = false;
     m_running_since_ms = 0;
 }
 
 void GameClock::on_move(Side mover, int64_t now_ms) {
-    if (!m_enabled || m_over) return;
+    if (!m_enabled || m_over || m_paused) return;
 
     if (!m_started) {
         m_moved[index(mover)] = true;
@@ -43,7 +44,7 @@ void GameClock::on_move(Side mover, int64_t now_ms) {
 }
 
 bool GameClock::tick(int64_t now_ms) {
-    if (!m_enabled || !m_started || m_over) return m_over;
+    if (!m_enabled || !m_started || m_paused || m_over) return m_over;
 
     const int i = index(m_running);
     const int64_t left = m_remaining[i] - (now_ms - m_running_since_ms);
@@ -58,9 +59,22 @@ bool GameClock::tick(int64_t now_ms) {
     return false;
 }
 
+void GameClock::pause(int64_t now_ms) {
+    if (!m_enabled || !m_started || m_over || m_paused) return;
+    tick(now_ms);
+    if (m_over) return;
+    m_paused = true;
+}
+
+void GameClock::resume(int64_t now_ms) {
+    if (!m_paused || m_over) return;
+    m_paused = false;
+    m_running_since_ms = now_ms;
+}
+
 int64_t GameClock::remaining_ms(Side side, int64_t now_ms) const {
     const int i = index(side);
-    if (!m_started || m_over || side != m_running) return m_remaining[i];
+    if (!m_started || m_over || m_paused || side != m_running) return m_remaining[i];
     return std::max<int64_t>(0, m_remaining[i] - (now_ms - m_running_since_ms));
 }
 

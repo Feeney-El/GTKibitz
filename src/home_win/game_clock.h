@@ -24,6 +24,12 @@ public:
     // Charges the running side up to `now_ms`. Returns true once a side has run out.
     bool tick(int64_t now_ms);
 
+    // Stop the running clock without losing the remaining time (Stop button), and start it
+    // again from `now_ms` (Play button).
+    void pause(int64_t now_ms);
+    void resume(int64_t now_ms);
+    bool paused() const { return m_paused; }
+
     int64_t remaining_ms(Side side, int64_t now_ms) const;
     bool started() const { return m_started; }
     bool over() const { return m_over; }
@@ -38,6 +44,7 @@ private:
     int64_t m_remaining[2] = {0, 0};
     bool m_moved[2] = {false, false};
     bool m_started = false;
+    bool m_paused = false;
     bool m_over = false;
     Side m_loser = Side::White;
     Side m_running = Side::White;

@@ -13,6 +13,9 @@
 namespace {
 constexpr unsigned int kClockTickMs = 100;
 constexpr int64_t kLowTimeMs = 10000;
+constexpr const char* kStartFen =
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+constexpr const char* kHintArrowColor = "#1A73E8";
 
 bool iequals(const std::string& a, const std::string& b) {
     if (a.size() != b.size()) return false;
@@ -133,20 +136,49 @@ ChessboardTab::ChessboardTab()
     m_goback_icon.set("static/button/undo_24dp_000000_FILL0_wght400_GRAD0_opsz24.png");
     m_goback_icon.set_pixel_size(20);
     m_goback_button.set_child(m_goback_icon);
-    m_goback_button.set_tooltip_markup("Back to last move");
+    m_goback_button.set_tooltip_markup("Undo the last move");
     m_goback_button.set_halign(Gtk::Align::CENTER);
     m_goback_button.set_valign(Gtk::Align::CENTER);
+    m_goback_button.signal_clicked().connect(sigc::mem_fun(*this, &ChessboardTab::on_undo_button_clicked));
     
     m_hint_icon.set("static/button/lightbulb_24dp_000000_FILL0_wght400_GRAD0_opsz24.png");
     m_hint_icon.set_pixel_size(20);
     m_hint_button.set_child(m_hint_icon);
-    m_hint_button.set_tooltip_markup("Hint");
+    m_hint_button.set_tooltip_markup("Show the best move");
     m_hint_button.set_halign(Gtk::Align::CENTER);
     m_hint_button.set_valign(Gtk::Align::CENTER);
+    m_hint_button.signal_clicked().connect(sigc::mem_fun(*this, &ChessboardTab::on_hint_button_clicked));
+
+    m_play_icon.set("static/button/play_arrow_24dp_1F1F1F_FILL0_wght400_GRAD0_opsz24.svg");
+    m_play_icon.set_pixel_size(20);
+    m_play_button.set_child(m_play_icon);
+    m_play_button.set_tooltip_markup("Start the game from the current position");
+    m_play_button.set_halign(Gtk::Align::CENTER);
+    m_play_button.set_valign(Gtk::Align::CENTER);
+    m_play_button.signal_clicked().connect(sigc::mem_fun(*this, &ChessboardTab::on_play_button_clicked));
+
+    m_stop_icon.set("static/button/close_24dp_1F1F1F_FILL0_wght400_GRAD0_opsz24.svg");
+    m_stop_icon.set_pixel_size(20);
+    m_stop_button.set_child(m_stop_icon);
+    m_stop_button.set_tooltip_markup("Stop the engines and keep the current position and moves");
+    m_stop_button.set_halign(Gtk::Align::CENTER);
+    m_stop_button.set_valign(Gtk::Align::CENTER);
+    m_stop_button.signal_clicked().connect(sigc::mem_fun(*this, &ChessboardTab::on_stop_button_clicked));
+
+    m_restart_icon.set("static/button/restart_alt_24dp_000000_FILL0_wght400_GRAD0_opsz24.png");
+    m_restart_icon.set_pixel_size(20);
+    m_restart_button.set_child(m_restart_icon);
+    m_restart_button.set_tooltip_markup("Restart: clear moves and clocks, kill the engines, and return to the starting position");
+    m_restart_button.set_halign(Gtk::Align::CENTER);
+    m_restart_button.set_valign(Gtk::Align::CENTER);
+    m_restart_button.signal_clicked().connect(sigc::mem_fun(*this, &ChessboardTab::on_restart_button_clicked));
     
     m_button_box.append(m_flip_button);
     m_button_box.append(m_goback_button);
     m_button_box.append(m_hint_button);
+    m_button_box.append(m_play_button);
+    m_button_box.append(m_stop_button);
+    m_button_box.append(m_restart_button);
     m_button_box.set_halign(Gtk::Align::CENTER);
     m_button_box.set_valign(Gtk::Align::CENTER);
     m_button_box.set_size_request(-1, 25);
@@ -216,6 +248,9 @@ ChessboardTab::ChessboardTab()
     m_engine_dispatcher.connect(
         sigc::mem_fun(*this, &ChessboardTab::on_engine_calculation_finished)
     );
+    m_hint_dispatcher.connect(
+        sigc::mem_fun(*this, &ChessboardTab::on_hint_calculation_finished)
+    );
     
     if (auto display = Gdk::Display::get_default()) {
         auto css = Gtk::CssProvider::create();
@@ -245,6 +280,7 @@ ChessboardTab::ChessboardTab()
     AppConfig::instance().signal_engines_changed().connect(sigc::mem_fun(*this, &ChessboardTab::refresh_engine_choices));
     refresh_engine_choices();
     sync_player_types();
+    update_control_states();
 }
 
 void ChessboardTab::on_flip_button_clicked() {
@@ -252,29 +288,195 @@ void ChessboardTab::on_flip_button_clicked() {
     update_clock_layout();
 }
 
+void ChessboardTab::update_control_states() {
+    const bool engine_active = m_engine_thread.joinable() || m_hint_thread.joinable() ||
+                               m_side_engine[0].load() != nullptr || m_side_engine[1].load() != nullptr;
+    m_play_button.set_sensitive(!m_game_started && !m_game_finished && !m_clock.over());
+    m_stop_button.set_sensitive(m_game_started || engine_active);
+    m_goback_button.set_sensitive(!uci_move_list.empty());
+    m_hint_button.set_sensitive(!m_game_finished && !m_clock.over());
+}
+
+void ChessboardTab::on_play_button_clicked() {
+    if (m_game_started) return;
+    if (m_game_finished || m_clock.over()) {
+        m_game_status.set_text("The game is over. Undo a move or Restart to play again.");
+        m_game_status.set_visible(true);
+        return;
+    }
+
+    m_game_status.set_visible(false);
+    m_game_started = true;
+    m_board.set_input_enabled(true);
+    if (m_clock.paused()) {
+        m_clock.resume(now_ms());
+    } else if (!m_clock.started()) {
+        // Pre-Play moves are only used to reach a position; the clocks start fresh from Play.
+        sync_clock_settings();
+    }
+    update_clock_labels();
+    update_control_states();
+
+    const bool white = is_white_turn();
+    if ((white && white_is_engine) || (!white && black_is_engine)) {
+        trigger_engine_move();
+    }
+}
+
+void ChessboardTab::on_stop_button_clicked() {
+    m_game_started = false;
+    ++m_engine_generation;
+    m_engine_cancel_sent = false;
+    cancel_hint_search();
+    m_board.clear_arrow();
+    stop_engine_thread();
+    release_side_engine(0);
+    release_side_engine(1);
+    if (m_clock_enabled && m_clock.started() && !m_clock.over()) {
+        m_clock.pause(now_ms());
+    }
+    update_clock_labels();
+    update_control_states();
+}
+
+void ChessboardTab::on_restart_button_clicked() {
+    m_game_started = false;
+    ++m_engine_generation;
+    m_engine_cancel_sent = false;
+    cancel_hint_search();
+    m_board.clear_arrow();
+    stop_engine_thread();
+    release_side_engine(0);
+    release_side_engine(1);
+
+    m_board.set_fen(kStartFen);
+    m_board.set_input_enabled(true);
+    uci_move_list.clear();
+    m_moves.clear();
+    m_history_fen = m_board.get_fen();
+    m_game_finished = false;
+    m_game_over_shown = false;
+    m_game_status.set_visible(false);
+    m_white_card.set_locked(false);
+    m_black_card.set_locked(false);
+    sync_clock_settings();
+    update_clock_labels();
+    update_control_states();
+}
+
+void ChessboardTab::on_undo_button_clicked() {
+    if (uci_move_list.empty()) return;
+
+    // Against an engine, undo the human's last move and everything after it, so the same side
+    // is to move again. In human-vs-human or engine-vs-engine, take back one ply.
+    size_t undo_count = 1;
+    if (white_is_engine != black_is_engine) {
+        const bool human_white = !white_is_engine;
+        size_t last_human_index = uci_move_list.size();
+        for (size_t i = 0; i < uci_move_list.size(); ++i) {
+            if (((i % 2 == 0) == human_white)) last_human_index = i;
+        }
+        if (last_human_index == uci_move_list.size()) return; // No human move to take back yet.
+        undo_count = uci_move_list.size() - last_human_index;
+    }
+
+    const bool was_started = m_game_started;
+    m_game_started = false;
+    ++m_engine_generation;
+    m_engine_cancel_sent = false;
+    cancel_hint_search();
+    m_board.clear_arrow();
+    stop_engine_thread();
+
+    for (size_t i = 0; i < undo_count && !uci_move_list.empty(); ++i) {
+        if (!m_board.undo_move()) break;
+        uci_move_list.pop_back();
+        m_moves.remove_last_move();
+    }
+    m_history_fen = m_board.get_fen();
+    m_game_finished = false;
+    m_game_over_shown = false;
+    m_game_status.set_visible(false);
+    m_board.set_input_enabled(true);
+    m_white_card.set_locked(false);
+    m_black_card.set_locked(false);
+    sync_clock_settings();
+    update_clock_labels();
+
+    m_game_started = was_started;
+    update_control_states();
+    if (m_game_started) {
+        const bool white = is_white_turn();
+        if ((white && white_is_engine) || (!white && black_is_engine)) {
+            trigger_engine_move();
+        }
+    }
+}
+
+void ChessboardTab::on_hint_button_clicked() {
+    if (m_engine_thread.joinable()) {
+        m_game_status.set_text("Wait for the engine to finish its move before asking for a hint.");
+        m_game_status.set_visible(true);
+        return;
+    }
+    const bool white = is_white_turn();
+    const auto entry = selected_engine(white);
+    if (!entry) {
+        m_game_status.set_text("Add an engine in Setup to use Hint.");
+        m_game_status.set_visible(true);
+        return;
+    }
+
+    cancel_hint_search();
+    m_board.clear_arrow();
+    m_game_status.set_visible(false);
+
+    PlaySettings setup = play_settings_for(white, *entry);
+    m_hint_search_white = white;
+    const unsigned long generation = ++m_hint_generation;
+    {
+        std::lock_guard<std::mutex> lock(m_hint_mutex);
+        m_hint_best_move.clear();
+        m_hint_error.clear();
+        m_hint_result_generation = 0;
+    }
+
+    const std::string position_cmd = m_board.position_command();
+    m_hint_busy = true;
+    m_hint_thread = std::thread(&ChessboardTab::run_hint_calculation, this, white, setup,
+                                generation, position_cmd);
+    update_control_states();
+}
+
 void ChessboardTab::on_player_move_played(const std::string& uci_move) {
     record_move(uci_move);
     
-    // Check if the engine should play next
+    // The engine only answers once Play has started the game.
     bool white_to_move = is_white_turn();
-    if ((white_to_move && white_is_engine) || (!white_to_move && black_is_engine)) {
+    if (m_game_started && ((white_to_move && white_is_engine) || (!white_to_move && black_is_engine))) {
         trigger_engine_move();
     }
+    update_control_states();
 }
 
 // The single path every move takes, whoever played it: record the UCI move, put its
 // SAN in the table, and carry the position forward for the next one.
 void ChessboardTab::record_move(const std::string& uci_move) {
+    cancel_hint_search();
+    m_board.clear_arrow();
+
     const Side mover = side_to_move_in(m_history_fen);
     if (uci_move_list.empty()) sync_clock_settings();
     uci_move_list.push_back(uci_move);
 
-    m_clock.on_move(mover, now_ms());
-    if (m_clock.started()) {
-        m_white_card.set_locked(true);
-        m_black_card.set_locked(true);
+    if (m_game_started) {
+        m_clock.on_move(mover, now_ms());
+        if (m_clock.started()) {
+            m_white_card.set_locked(true);
+            m_black_card.set_locked(true);
+        }
+        end_game_if_over();
     }
-    end_game_if_over();
 
     char san[64] = {0};
     const int32_t rc = san_from_fen_and_uci(m_history_fen.c_str(), uci_move.c_str(),
@@ -303,6 +505,7 @@ void ChessboardTab::check_game_end(Side mover, const std::string& last_san) {
         ? std::string(mover == Side::White ? "Checkmate. White wins." : "Checkmate. Black wins.")
         : std::string("Stalemate. Draw."));
     m_game_status.set_visible(true);
+    update_control_states();
 }
 
 bool ChessboardTab::is_white_turn() const {
@@ -337,7 +540,7 @@ void ChessboardTab::sync_clock_settings() {
 
 bool ChessboardTab::tick_clocks() {
     if (uci_move_list.empty()) sync_clock_settings();
-    if (m_game_finished) return true;
+    if (!m_game_started || m_game_finished) return true;
     m_clock.tick(now_ms());
     end_game_if_over();
     update_clock_labels();
@@ -347,7 +550,7 @@ bool ChessboardTab::tick_clocks() {
 void ChessboardTab::update_clock_labels() {
     if (!m_clock_enabled) return;
     const int64_t now = now_ms();
-    const bool live = m_clock.started() && !m_clock.over();
+    const bool live = m_clock.started() && !m_clock.over() && !m_clock.paused();
     const bool white_running = live && m_clock.running() == Side::White;
     const bool black_running = live && m_clock.running() == Side::Black;
     const int64_t white_ms = m_clock.remaining_ms(Side::White, now);
@@ -380,6 +583,7 @@ void ChessboardTab::end_game_if_over() {
     m_game_status.set_text(std::string(m_clock.loser() == Side::White ? "White" : "Black") +
                            " loses on time");
     m_game_status.set_visible(true);
+    update_control_states();
 }
 
 void ChessboardTab::sync_player_types() {
@@ -398,6 +602,11 @@ void ChessboardTab::sync_player_types() {
         }
     }
 
+    if (!m_game_started) {
+        update_control_states();
+        return;
+    }
+
     bool white_to_move = is_white_turn();
     if ((white_to_move && white_is_engine) || (!white_to_move && black_is_engine)) {
         if (!m_engine_thread.joinable()) {
@@ -406,7 +615,7 @@ void ChessboardTab::sync_player_types() {
         }
     }
     
-    std::cout << "Sync: WhiteEng=" << white_is_engine << " BlackEng=" << black_is_engine << std::endl;
+    update_control_states();
 }
 
 void ChessboardTab::refresh_engine_choices() {
@@ -453,7 +662,10 @@ void ChessboardTab::on_engine_choice_changed(bool white) {
         return;
     }
 
+    if (m_hint_thread.joinable()) cancel_hint_search();
     if (!engine || engine->name != m_side_engine_name[side]) release_side_engine(side);
+    if (m_game_started && is_white_turn() == white && engine) trigger_engine_move();
+    update_control_states();
 }
 
 void ChessboardTab::on_uci_options_requested(bool white) {
@@ -489,7 +701,8 @@ void ChessboardTab::on_uci_options_requested(bool white) {
 
 void ChessboardTab::on_engine_settings_changed(bool white) {
     const bool side_is_engine = white ? white_is_engine : black_is_engine;
-    if (!side_is_engine) return;
+    if (!side_is_engine || !m_game_started) return;
+    if (m_hint_thread.joinable() && m_hint_search_white == white) cancel_hint_search();
 
     // The new depth/threads/hash applies when that side next moves. If it is already
     // thinking, cancel the old search so the settings take effect now instead of after
@@ -514,6 +727,22 @@ std::optional<EngineEntry> ChessboardTab::selected_engine(bool white) const {
         if (engine.name == name) return engine;
     }
     return std::nullopt;
+}
+
+PlaySettings ChessboardTab::play_settings_for(bool white, const EngineEntry& entry) {
+    const int side = white ? 0 : 1;
+    const PlayerCard& card = white ? m_white_card : m_black_card;
+    PlaySettings setup;
+    setup.entry = entry;
+    setup.limit_strength = card.limit_strength();
+    setup.elo = card.elo();
+    setup.threads = card.threads();
+    setup.hash_mb = card.hash_mb();
+    setup.depth = card.depth();
+    setup.limit = card.search_limit();
+    setup.uci_options = card.uci_overrides();
+    setup.pending_buttons.swap(m_side_pending_buttons[side]);
+    return setup;
 }
 
 // Writes one UCI command to a side's engine, if it has one. The slot lock keeps the engine
@@ -672,6 +901,107 @@ void ChessboardTab::run_engine_calculation(bool white, PlaySettings setup, unsig
     m_engine_dispatcher.emit();
 }
 
+void ChessboardTab::run_hint_calculation(bool white, PlaySettings setup, unsigned long generation,
+                                        std::string position_cmd) {
+    BusyFlag busy{m_hint_busy};
+    if (m_shutting_down) return;
+
+    ChessEngine* engine = ensure_side_engine(white ? 0 : 1, setup);
+    if (!engine) {
+        {
+            std::lock_guard<std::mutex> lock(m_hint_mutex);
+            m_hint_error = "Could not start " + setup.entry.name + ". Check its path in Setup.";
+            m_hint_result_generation = generation;
+        }
+        m_hint_dispatcher.emit();
+        return;
+    }
+
+    chess_engine_send(engine, position_cmd.c_str());
+    chess_engine_send(engine, build_play_go_command(setup).c_str());
+
+    char* raw_move = chess_engine_read_until(engine, "bestmove");
+    {
+        std::lock_guard<std::mutex> lock(m_hint_mutex);
+        if (raw_move) {
+            m_hint_best_move = extract_move_from_bestmove(raw_move);
+            chess_engine_free_string(raw_move);
+        } else {
+            m_hint_error = "The engine returned no hint move.";
+        }
+        m_hint_result_generation = generation;
+    }
+    m_hint_dispatcher.emit();
+}
+
+void ChessboardTab::on_hint_calculation_finished() {
+    if (m_hint_thread.joinable()) m_hint_thread.join();
+
+    std::string move;
+    std::string error;
+    unsigned long result_generation = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_hint_mutex);
+        move = m_hint_best_move;
+        error = m_hint_error;
+        result_generation = m_hint_result_generation;
+        m_hint_best_move.clear();
+        m_hint_error.clear();
+    }
+
+    if (result_generation != m_hint_generation || m_shutting_down) {
+        update_control_states();
+        return;
+    }
+    if (!error.empty()) {
+        m_game_status.set_text(error);
+        m_game_status.set_visible(true);
+        update_control_states();
+        return;
+    }
+    if (move.empty() || move == "(none)") {
+        m_game_status.set_text("The engine returned no hint move.");
+        m_game_status.set_visible(true);
+        update_control_states();
+        return;
+    }
+
+    const std::string fen = m_board.get_fen();
+    char san[64] = {0};
+    if (san_from_fen_and_uci(fen.c_str(), move.c_str(), san, sizeof(san)) != 0) {
+        m_game_status.set_text("The engine returned a hint that is not legal here: " + move);
+        m_game_status.set_visible(true);
+        update_control_states();
+        return;
+    }
+
+    m_game_status.set_visible(false);
+    m_board.set_arrow(move, kHintArrowColor);
+    update_control_states();
+}
+
+void ChessboardTab::cancel_hint_search() {
+    // Invalidate any result already in flight, even when the worker has already finished.
+    ++m_hint_generation;
+    if (!m_hint_thread.joinable()) return;
+
+    const int side = m_hint_search_white ? 0 : 1;
+    send_to_side_engine(side, "stop");
+
+    const auto grace_end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (m_hint_busy && std::chrono::steady_clock::now() < grace_end) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    while (m_hint_busy) {
+        {
+            std::lock_guard<std::mutex> lock(m_side_engine_mutex);
+            if (ChessEngine* engine = m_side_engine[side].load()) chess_engine_kill(engine);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    m_hint_thread.join();
+}
+
 void ChessboardTab::on_engine_calculation_finished() {
     if (m_engine_thread.joinable()) {
         m_engine_thread.join();
@@ -696,14 +1026,16 @@ void ChessboardTab::on_engine_calculation_finished() {
     const bool superseded = (result_generation != m_engine_generation);
     const bool side_is_engine = search_white ? white_is_engine : black_is_engine;
     const bool still_its_turn = (is_white_turn() == search_white);
-    if (superseded || !side_is_engine || !still_its_turn) {
-        if (side_is_engine && still_its_turn) trigger_engine_move();
+    if (!m_game_started || superseded || !side_is_engine || !still_its_turn) {
+        if (m_game_started && side_is_engine && still_its_turn) trigger_engine_move();
+        update_control_states();
         return;
     }
 
     if (!error.empty()) {
         m_game_status.set_text(error);
         m_game_status.set_visible(true);
+        update_control_states();
         return;
     }
 
@@ -715,7 +1047,8 @@ void ChessboardTab::on_engine_calculation_finished() {
             
             // If it is STILL the engine's turn (e.g. Engine vs Engine), trigger again
             bool white_to_move = is_white_turn();
-            if ((white_to_move && white_is_engine) || (!white_to_move && black_is_engine)) {
+            if (m_game_started &&
+                ((white_to_move && white_is_engine) || (!white_to_move && black_is_engine))) {
                 trigger_engine_move();
             }
         } else {
@@ -723,34 +1056,26 @@ void ChessboardTab::on_engine_calculation_finished() {
             m_game_status.set_visible(true);
         }
     }
+    update_control_states();
 }
 
 void ChessboardTab::trigger_engine_move() {
-    if (m_clock.over() || m_game_finished || m_shutting_down) return;
+    if (!m_game_started || m_clock.over() || m_clock.paused() || m_game_finished || m_shutting_down) return;
     if (m_engine_thread.joinable()) {
         m_engine_thread.join();
     }
+    if (m_hint_thread.joinable()) cancel_hint_search();
 
     const bool white = is_white_turn();
     const auto entry = selected_engine(white);
     if (!entry) {
         m_game_status.set_text("Choose an engine for this side. Engines are added in Setup.");
         m_game_status.set_visible(true);
+        update_control_states();
         return;
     }
 
-    const int side = white ? 0 : 1;
-    const PlayerCard& card = white ? m_white_card : m_black_card;
-    PlaySettings setup;
-    setup.entry = *entry;
-    setup.limit_strength = card.limit_strength();
-    setup.elo = card.elo();
-    setup.threads = card.threads();
-    setup.hash_mb = card.hash_mb();
-    setup.depth = card.depth();
-    setup.limit = card.search_limit();
-    setup.uci_options = card.uci_overrides();
-    setup.pending_buttons.swap(m_side_pending_buttons[side]);
+    PlaySettings setup = play_settings_for(white, *entry);
 
     // A new search starts a new generation. Any bestmove still in flight from an older
     // search has a different generation and is discarded in on_engine_calculation_finished.
@@ -770,6 +1095,7 @@ void ChessboardTab::trigger_engine_move() {
     m_engine_busy = true;
     m_engine_thread = std::thread(&ChessboardTab::run_engine_calculation, this, white, setup,
                                   generation, position_cmd);
+    update_control_states();
 }
 
 std::string ChessboardTab::extract_move_from_bestmove(const char* bestmove_line) {
@@ -816,6 +1142,7 @@ ChessboardTab::~ChessboardTab() {
     m_uci_dialog.close();
     m_clock_timer.disconnect();
     m_shutting_down = true;
+    cancel_hint_search();
     stop_engine_thread();
     release_side_engine(0);
     release_side_engine(1);

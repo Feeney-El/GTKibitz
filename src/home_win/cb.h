@@ -53,6 +53,12 @@ public:
 private:
     // UI Callbacks
     void on_flip_button_clicked();
+    void on_undo_button_clicked();
+    void on_hint_button_clicked();
+    void on_play_button_clicked();
+    void on_stop_button_clicked();
+    void on_restart_button_clicked();
+    void update_control_states();
     void on_player_move_played(const std::string& uci_move);
     void record_move(const std::string& uci_move);
     void sync_player_types();
@@ -73,6 +79,7 @@ private:
     void on_engine_settings_changed(bool white);
     void on_uci_options_requested(bool white);
     std::optional<EngineEntry> selected_engine(bool white) const;
+    PlaySettings play_settings_for(bool white, const EngineEntry& entry);
     ChessEngine* ensure_side_engine(int side, const PlaySettings& setup);
     void release_side_engine(int side);
     bool send_to_side_engine(int side, const char* command);
@@ -81,6 +88,10 @@ private:
     void run_engine_calculation(bool white, PlaySettings setup, unsigned long generation,
                                 std::string position_cmd);
     void on_engine_calculation_finished();
+    void run_hint_calculation(bool white, PlaySettings setup, unsigned long generation,
+                              std::string position_cmd);
+    void on_hint_calculation_finished();
+    void cancel_hint_search();
     std::string extract_move_from_bestmove(const char* bestmove_line);
     
     // --- Embedded Reusable Chessboard ---
@@ -111,6 +122,12 @@ private:
     Gtk::Image  m_goback_icon;
     Gtk::Button m_hint_button;
     Gtk::Image  m_hint_icon;
+    Gtk::Button m_play_button;
+    Gtk::Image  m_play_icon;
+    Gtk::Button m_stop_button;
+    Gtk::Image  m_stop_icon;
+    Gtk::Button m_restart_button;
+    Gtk::Image  m_restart_icon;
     
     // Player Setup — two instances of the same card, so both sides are identical.
     // White sits on the left to match the usual reading order of a scoreboard.
@@ -127,6 +144,9 @@ private:
     // Game & Engine State
     bool black_is_engine = false;
     bool white_is_engine = false;
+    // False until Play is pressed (and again after Stop/Restart). No engine search or clock runs
+    // while this is false, so the game always begins from the position currently on the board.
+    bool m_game_started = false;
     
     std::thread m_engine_thread;
     
@@ -162,4 +182,16 @@ private:
     bool m_engine_cancel_sent = false;
 
     Glib::Dispatcher m_engine_dispatcher;
+
+    // Hint search. It reuses the side engine slot but has its own worker and generation so a
+    // hint result can never be played as a game move, and a position change discards it.
+    std::thread m_hint_thread;
+    std::atomic<bool> m_hint_busy{false};
+    std::mutex m_hint_mutex;
+    std::string m_hint_best_move;
+    std::string m_hint_error;
+    unsigned long m_hint_generation = 0;
+    unsigned long m_hint_result_generation = 0;
+    bool m_hint_search_white = true;
+    Glib::Dispatcher m_hint_dispatcher;
 };

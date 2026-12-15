@@ -20,6 +20,9 @@ public:
     // Append one ply. Odd plies open a new row, even plies fill the black cell of
     // the row that is open.
     void append_move(const std::string& san);
+    // Removes the newest ply, restoring the current-move highlight to the ply before it.
+    void remove_last_move();
+    void clear();
 
 private:
     static void install_css();

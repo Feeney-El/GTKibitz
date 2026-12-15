@@ -807,6 +807,35 @@ bool ChessboardWidget::play_move(const std::string& uci_move, bool animate) {
     return false;
 }
 
+bool ChessboardWidget::undo_move() {
+    if (m_uci_move_list.empty()) return false;
+
+    // Rebuild from the position the history began at. The move list is copied first, so a
+    // rejected replay leaves the board exactly as it was.
+    std::vector<std::string> remaining = m_uci_move_list;
+    remaining.pop_back();
+    std::string fen = m_start_fen;
+    std::vector<char> next_fen_buffer(256, 0);
+    for (const auto& move : remaining) {
+        std::fill(next_fen_buffer.begin(), next_fen_buffer.end(), '\0');
+        if (play_move_and_get_fen(fen.c_str(), move.c_str(), next_fen_buffer.data(),
+                                  next_fen_buffer.size()) != 0) {
+            return false;
+        }
+        fen = std::string(next_fen_buffer.data());
+    }
+
+    cancel_animation();
+    m_uci_move_list = std::move(remaining);
+    m_fen = std::move(fen);
+    update_board_from_fen();
+    update_last_move_squares();
+    clear_selection();
+    if (!m_arrows.empty()) m_arrows_dirty = true;
+    queue_draw();
+    return true;
+}
+
 bool ChessboardWidget::decode_fen_board(const std::string& fen, std::string (&board)[8][8]) {
     std::vector<uint8_t> board_buffer(128);
     if (get_board_array(fen.c_str(), board_buffer.data(), board_buffer.size()) != 0) {
