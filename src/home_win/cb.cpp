@@ -307,6 +307,7 @@ void ChessboardTab::on_play_button_clicked() {
 
     m_game_status.set_visible(false);
     m_game_started = true;
+    m_clocks_shown = true;
     m_board.set_input_enabled(true);
     if (m_clock.paused()) {
         m_clock.resume(now_ms());
@@ -314,6 +315,7 @@ void ChessboardTab::on_play_button_clicked() {
         // Pre-Play moves are only used to reach a position; the clocks start fresh from Play.
         sync_clock_settings();
     }
+    update_clock_visibility();
     update_clock_labels();
     update_control_states();
 
@@ -327,9 +329,9 @@ void ChessboardTab::on_stop_button_clicked() {
     m_game_started = false;
     ++m_engine_generation;
     m_engine_cancel_sent = false;
-    cancel_hint_search();
+    cancel_hint_search(true);
     m_board.clear_arrow();
-    stop_engine_thread();
+    stop_engine_thread(true);
     release_side_engine(0);
     release_side_engine(1);
     if (m_clock_enabled && m_clock.started() && !m_clock.over()) {
@@ -343,9 +345,9 @@ void ChessboardTab::on_restart_button_clicked() {
     m_game_started = false;
     ++m_engine_generation;
     m_engine_cancel_sent = false;
-    cancel_hint_search();
+    cancel_hint_search(true);
     m_board.clear_arrow();
-    stop_engine_thread();
+    stop_engine_thread(true);
     release_side_engine(0);
     release_side_engine(1);
 
@@ -359,6 +361,7 @@ void ChessboardTab::on_restart_button_clicked() {
     m_game_status.set_visible(false);
     m_white_card.set_locked(false);
     m_black_card.set_locked(false);
+    m_clocks_shown = false;
     sync_clock_settings();
     update_clock_labels();
     update_control_states();
@@ -534,8 +537,13 @@ void ChessboardTab::sync_clock_settings() {
     const ClockSetting black = clock_setting_for(Side::Black);
     m_clock_enabled = white.enabled && black.enabled;
     m_clock.reset(m_clock_enabled, white, black);
-    if (m_white_clock.get_visible() != m_clock_enabled) m_white_clock.set_visible(m_clock_enabled);
-    if (m_black_clock.get_visible() != m_clock_enabled) m_black_clock.set_visible(m_clock_enabled);
+    update_clock_visibility();
+}
+
+void ChessboardTab::update_clock_visibility() {
+    const bool show = m_clocks_shown && m_clock_enabled;
+    if (m_white_clock.get_visible() != show) m_white_clock.set_visible(show);
+    if (m_black_clock.get_visible() != show) m_black_clock.set_visible(show);
 }
 
 bool ChessboardTab::tick_clocks() {
@@ -980,17 +988,19 @@ void ChessboardTab::on_hint_calculation_finished() {
     update_control_states();
 }
 
-void ChessboardTab::cancel_hint_search() {
+void ChessboardTab::cancel_hint_search(bool force_kill) {
     // Invalidate any result already in flight, even when the worker has already finished.
     ++m_hint_generation;
     if (!m_hint_thread.joinable()) return;
 
     const int side = m_hint_search_white ? 0 : 1;
-    send_to_side_engine(side, "stop");
+    if (!force_kill) {
+        send_to_side_engine(side, "stop");
 
-    const auto grace_end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-    while (m_hint_busy && std::chrono::steady_clock::now() < grace_end) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        const auto grace_end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (m_hint_busy && std::chrono::steady_clock::now() < grace_end) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
     }
     while (m_hint_busy) {
         {
@@ -1109,22 +1119,33 @@ std::string ChessboardTab::extract_move_from_bestmove(const char* bestmove_line)
     return "";
 }
 
-// Ends the search thread on close. It never waits for an engine to finish thinking: every
-// engine is told to stop, and one that has not answered within a second is killed. Killing an
-// engine ends its output, so the thread's pending read returns and the thread finishes.
-void ChessboardTab::stop_engine_thread() {
+// Ends the search thread on close/Stop. Normally every engine is told to stop and gets a short
+// grace period; Stop/Restart use force_kill so the click takes effect immediately even with an
+// engine that ignores `stop` while thinking. Killing an engine ends its output, so the thread's
+// pending read returns and the thread finishes.
+void ChessboardTab::stop_engine_thread(bool force_kill) {
+    // Stop/Restart must not wait even when no game search is running: kill idle engines too,
+    // so release_side_engine() below only has to reap a process that is already exiting.
+    if (force_kill) {
+        std::lock_guard<std::mutex> lock(m_side_engine_mutex);
+        for (auto& slot : m_side_engine) {
+            if (ChessEngine* engine = slot.load()) chess_engine_kill(engine);
+        }
+    }
     if (!m_engine_thread.joinable()) return;
 
-    send_to_side_engine(0, "stop");
-    send_to_side_engine(1, "stop");
+    if (!force_kill) {
+        send_to_side_engine(0, "stop");
+        send_to_side_engine(1, "stop");
 
-    const auto grace_end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-    while (m_engine_busy && std::chrono::steady_clock::now() < grace_end) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        const auto grace_end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (m_engine_busy && std::chrono::steady_clock::now() < grace_end) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
     }
 
-    // Still busy: the thread is waiting on an engine that ignored "stop". Kill whatever engine
-    // is in the slots on each pass, so an engine the thread starts meanwhile is caught as well.
+    // Still busy (or force-killing): kill whatever engine is in the slots on each pass, so an
+    // engine the thread starts meanwhile is caught as well.
     while (m_engine_busy) {
         {
             std::lock_guard<std::mutex> lock(m_side_engine_mutex);

@@ -93,11 +93,13 @@ Both colours use it, so their panels are identical by construction.
 - **Play starts the game from the position on the board.** Selecting an engine does not start a search
   and human moves do not trigger an engine reply until Play is pressed; this also holds after Stop.
   Play never resets the board, so moves made before Play (or preserved by Stop) are kept and the engine
-  receives their history in `position ... moves ...`. Clocks and card locking begin only once the game
-  is running; Stop pauses the clocks without clearing the position or move history.
-- **Stop kills every engine process without clearing the game.** The board, move list, clocks' remaining
-  time and player setup stay as they are; Play resumes from that position and relaunches an engine on
-  its next search.
+  receives their history in `position ... moves ...`. The clock strips stay hidden until Play; clocks
+  and card locking begin only once the game is running, and Stop pauses the clocks without clearing
+  the position or move history.
+- **Stop kills every engine process without clearing the game.** It hard-kills engine processes
+  immediately instead of waiting for them to honour `stop`/`quit`, so the first click always takes
+  effect at once. The board, move list, clocks' remaining time and player setup stay as they are;
+  Play resumes from that position and relaunches an engine on its next search.
 - **Restart is a fresh Play tab.** It kills the engines and hint worker, returns the board to the
   standard start, clears the move list, resets the clocks/status, and unlocks the cards. Player and
   engine choices are kept so the same game can be started again with Play.

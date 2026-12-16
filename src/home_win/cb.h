@@ -69,6 +69,7 @@ private:
     void sync_clock_settings();
     bool tick_clocks();
     void update_clock_labels();
+    void update_clock_visibility();
     void update_clock_layout();
     void end_game_if_over();
     void check_game_end(Side mover, const std::string& last_san);
@@ -83,7 +84,7 @@ private:
     ChessEngine* ensure_side_engine(int side, const PlaySettings& setup);
     void release_side_engine(int side);
     bool send_to_side_engine(int side, const char* command);
-    void stop_engine_thread();
+    void stop_engine_thread(bool force_kill = false);
     void trigger_engine_move();
     void run_engine_calculation(bool white, PlaySettings setup, unsigned long generation,
                                 std::string position_cmd);
@@ -91,7 +92,7 @@ private:
     void run_hint_calculation(bool white, PlaySettings setup, unsigned long generation,
                               std::string position_cmd);
     void on_hint_calculation_finished();
-    void cancel_hint_search();
+    void cancel_hint_search(bool force_kill = false);
     std::string extract_move_from_bestmove(const char* bestmove_line);
     
     // --- Embedded Reusable Chessboard ---
@@ -106,6 +107,9 @@ private:
     // Clocks: a strip above and below the board, and a status line for a time-out.
     GameClock m_clock;
     bool m_clock_enabled = false;
+    // The clock strips stay out of the layout until Play starts the game (and stay visible after
+    // Stop so the remaining time can be read). Restart clears this again.
+    bool m_clocks_shown = false;
     bool m_game_over_shown = false;
     // Checkmate or stalemate: no legal move for the side to move. Nothing is played after it.
     bool m_game_finished = false;
