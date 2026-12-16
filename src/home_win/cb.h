@@ -14,9 +14,12 @@
 
 #include <atomic>
 #include <map>
+#include <memory>
+#include <set>
 #include <thread>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "chessboardWidget.h"
@@ -31,10 +34,16 @@ struct ChessEngine;
 // Everything one engine move needs: the engine from Setup, and the side's card settings.
 struct PlaySettings {
     EngineEntry entry;
+    bool elo_supported = false;
     bool limit_strength = false;
     int elo = 1500;
+    bool threads_supported = false;
     int threads = 1;
+    bool hash_supported = false;
     int hash_mb = 128;
+    bool multipv_supported = false;
+    int multipv_max = 1;
+    int randomness = 0; // 0 = Off, 1 = Low, 2 = Medium, 3 = High
     int depth = 15;
     SearchLimit limit{SearchLimitMode::Depth, 15};
     std::map<std::string, std::string> uci_options;
@@ -79,6 +88,10 @@ private:
     void on_engine_choice_changed(bool white);
     void on_engine_settings_changed(bool white);
     void on_uci_options_requested(bool white);
+    void update_card_engine_capabilities(bool white);
+    void apply_engine_capabilities(bool white, const EngineEntry& entry, const EngineProbe& probe,
+                                   bool preserve_existing = false);
+    void on_option_probe_finished();
     std::optional<EngineEntry> selected_engine(bool white) const;
     PlaySettings play_settings_for(bool white, const EngineEntry& entry);
     ChessEngine* ensure_side_engine(int side, const PlaySettings& setup);
@@ -166,6 +179,20 @@ private:
     std::map<std::string, std::string> m_side_applied_options[2];
     std::vector<std::string> m_side_pending_buttons[2];
     UciOptionsDialog m_uci_dialog;
+
+    // Async UCI option probing used to show/hide each card's UCI-backed controls (Limit Elo,
+    // Threads, Hash MB) and bind their min/max ranges to the selected engine's declared bounds.
+    struct OptionProbeBridge {
+        std::mutex mutex;
+        bool alive = true;
+        Glib::Dispatcher* dispatcher = nullptr;
+        std::vector<std::pair<std::string, EngineProbe>> completed;
+    };
+    std::shared_ptr<OptionProbeBridge> m_probe_bridge;
+    Glib::Dispatcher m_probe_dispatcher;
+    std::map<std::string, EngineProbe> m_option_probe_cache;
+    std::set<std::string> m_probes_in_flight;
+    std::string m_card_probed_path[2];
 
     // Set while the search thread exists, cleared by the thread as it returns. Lets the
     // destructor wait for the thread without joining a thread that is blocked on an engine.

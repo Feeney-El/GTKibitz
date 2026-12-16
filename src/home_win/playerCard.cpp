@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <sstream>
 
 namespace {
@@ -220,6 +221,8 @@ void PlayerCard::build_engine_page() {
     });
 
     m_elo.set_adjustment(Gtk::Adjustment::create(1500, 600, 3200, 50, 200, 0));
+    m_elo.set_digits(0);
+    m_elo.set_round_digits(0);
     m_elo.set_draw_value(false);
     m_elo.set_hexpand(true);
     m_elo.set_valign(Gtk::Align::CENTER);
@@ -239,6 +242,7 @@ void PlayerCard::build_engine_page() {
     m_elo_row.append(m_limit_strength);
     m_elo_row.append(m_elo);
     m_elo_row.append(m_elo_label);
+    m_elo_row.set_visible(false);
 
     // Search limit (Depth / Nodes / Time (ms) / Engine default)
     m_limit_modes = Gtk::StringList::create({"Depth", "Nodes", "Time (ms)", "Engine default"});
@@ -273,11 +277,18 @@ void PlayerCard::build_engine_page() {
     m_hash.set_numeric(true);
     m_hash.set_tooltip_text("Transposition table size in MB (UCI Hash option)");
 
-    m_search_row.append(*make_field_label("Threads"));
+    m_threads_label = make_field_label("Threads");
+    m_hash_label = make_field_label("Hash MB");
+    m_search_row.append(*m_threads_label);
     m_search_row.append(m_threads);
-    m_search_row.append(*make_field_label("Hash MB"));
+    m_search_row.append(*m_hash_label);
     m_search_row.append(m_hash);
     m_search_row.set_valign(Gtk::Align::CENTER);
+    m_threads_label->set_visible(false);
+    m_threads.set_visible(false);
+    m_hash_label->set_visible(false);
+    m_hash.set_visible(false);
+    m_search_row.set_visible(false);
 
     m_threads.signal_value_changed().connect([this]() {
         if (m_updating_controls) return;
@@ -294,9 +305,28 @@ void PlayerCard::build_engine_page() {
         m_signal_search_settings_changed.emit();
     });
 
+    m_random_modes = Gtk::StringList::create({"Off", "Low", "Medium", "High"});
+    m_random_mode.set_model(m_random_modes);
+    m_random_mode.set_selected(0);
+    m_random_mode.set_hexpand(true);
+    m_random_mode.set_tooltip_text(
+        "Sample moves randomly from the engine's top MultiPV lines "
+        "(Off = deterministic; Low = slight variety; Medium/High = more variety and softer play)");
+    m_random_mode.property_selected().signal_changed().connect([this]() {
+        if (m_updating_controls) return;
+        update_summary();
+        m_signal_search_settings_changed.emit();
+    });
+
+    m_random_row.set_valign(Gtk::Align::CENTER);
+    m_random_row.append(*make_field_label("Random"));
+    m_random_row.append(m_random_mode);
+    m_random_row.set_visible(false);
+
     m_engine_page.append(m_elo_row);
     m_engine_page.append(m_limit_row);
     m_engine_page.append(m_search_row);
+    m_engine_page.append(m_random_row);
     update_uci_button();
 }
 
@@ -476,17 +506,25 @@ void PlayerCard::set_uci_overrides(const std::map<std::string, std::string>& ove
     for (const auto& [name, value] : m_uci_overrides) {
         if (iequals(name, "Threads")) {
             int v = 0;
-            if (parse_positive_int(value, v)) m_threads.set_value(std::clamp(v, 1, 128));
+            if (m_threads_supported && parse_positive_int(value, v)) {
+                m_threads.set_value(std::clamp(v, m_threads_min, m_threads_max));
+            }
         } else if (iequals(name, "Hash")) {
             int v = 0;
-            if (parse_positive_int(value, v)) m_hash.set_value(std::clamp(v, 1, 32768));
+            if (m_hash_supported && parse_positive_int(value, v)) {
+                m_hash.set_value(std::clamp(v, m_hash_min, m_hash_max));
+            }
         } else if (iequals(name, "UCI_LimitStrength")) {
-            const bool active = (value == "true");
-            m_limit_strength.set_active(active);
-            m_elo.set_sensitive(active);
+            if (m_elo_supported) {
+                const bool active = (value == "true");
+                m_limit_strength.set_active(active);
+                m_elo.set_sensitive(active);
+            }
         } else if (iequals(name, "UCI_Elo")) {
             int v = 0;
-            if (parse_positive_int(value, v)) m_elo.set_value(std::clamp(v, 600, 3200));
+            if (m_elo_supported && parse_positive_int(value, v)) {
+                m_elo.set_value(std::clamp(v, m_elo_min, m_elo_max));
+            }
         }
     }
 
@@ -555,8 +593,11 @@ void PlayerCard::update_summary() {
             limit_text = "default";
             break;
         }
-        m_summary.set_text(plain_name.empty() ? "Engine · " + limit_text
-                                              : plain_name + " · " + limit_text);
+        const char* const rand_tag[] = {"", " · Low rand", " · Med rand", " · High rand"};
+        const int rand_idx = std::clamp(randomness(), 0, 3);
+        const std::string detail = limit_text + rand_tag[rand_idx];
+        m_summary.set_text(plain_name.empty() ? "Engine · " + detail
+                                              : plain_name + " · " + detail);
     } else {
         // The header stays informative: for a human the clock reads like a scoreboard.
         m_summary.set_text(plain_name.empty() ? clock : plain_name + " · " + clock);
@@ -579,12 +620,131 @@ std::string PlayerCard::player_name() const {
     return m_name.get_text().raw();
 }
 
+void PlayerCard::set_engine_capabilities(const EngineCardCapabilities& caps) {
+    const bool prev = m_updating_controls;
+    m_updating_controls = true;
+
+    if (!caps.elo_supported || caps.elo_max <= caps.elo_min) {
+        m_elo_supported = false;
+        m_limit_strength.set_active(false);
+        m_elo.set_sensitive(false);
+        m_elo_row.set_visible(false);
+    } else {
+        m_elo_supported = true;
+        m_elo_min = caps.elo_min;
+        m_elo_max = caps.elo_max;
+
+        const int span = caps.elo_max - caps.elo_min;
+        const double step = span >= 500 ? 50.0 : (span >= 100 ? 10.0 : 1.0);
+        const double page = span >= 500 ? 200.0 : (span >= 100 ? 50.0 : 10.0);
+        const int initial = std::clamp(caps.elo_default, caps.elo_min, caps.elo_max);
+        m_elo.set_adjustment(
+            Gtk::Adjustment::create(initial, caps.elo_min, caps.elo_max, step, page, 0));
+        m_limit_strength.set_active(caps.elo_active_default);
+        m_elo.set_sensitive(caps.elo_active_default);
+
+        const std::string tip = "Enable UCI_LimitStrength and cap the engine to the chosen Elo (" +
+                                std::to_string(caps.elo_min) + "–" +
+                                std::to_string(caps.elo_max) + ")";
+        m_limit_strength.set_tooltip_text(tip);
+        m_elo.set_tooltip_text("UCI_Elo (" + std::to_string(caps.elo_min) + "–" +
+                               std::to_string(caps.elo_max) + ")");
+        m_elo_row.set_visible(true);
+    }
+
+    if (!caps.threads_supported || caps.threads_max <= caps.threads_min) {
+        m_threads_supported = false;
+        if (m_threads_label) m_threads_label->set_visible(false);
+        m_threads.set_visible(false);
+    } else {
+        m_threads_supported = true;
+        m_threads_min = caps.threads_min;
+        m_threads_max = caps.threads_max;
+        m_threads.set_range(caps.threads_min, caps.threads_max);
+        m_threads.set_increments(1, (caps.threads_max - caps.threads_min) >= 4 ? 4 : 1);
+        m_threads.set_value(std::clamp(caps.threads_default, caps.threads_min, caps.threads_max));
+        m_threads.set_tooltip_text("Search threads (UCI Threads: " +
+                                   std::to_string(caps.threads_min) + "–" +
+                                   std::to_string(caps.threads_max) + ")");
+        if (m_threads_label) m_threads_label->set_visible(true);
+        m_threads.set_visible(true);
+    }
+
+    if (!caps.hash_supported || caps.hash_max <= caps.hash_min) {
+        m_hash_supported = false;
+        if (m_hash_label) m_hash_label->set_visible(false);
+        m_hash.set_visible(false);
+    } else {
+        m_hash_supported = true;
+        m_hash_min = caps.hash_min;
+        m_hash_max = caps.hash_max;
+        const int span = caps.hash_max - caps.hash_min;
+        m_hash.set_range(caps.hash_min, caps.hash_max);
+        m_hash.set_increments(span >= 16 ? 16 : 1, span >= 128 ? 128 : std::max(1, span / 4));
+        m_hash.set_value(std::clamp(caps.hash_default, caps.hash_min, caps.hash_max));
+        m_hash.set_tooltip_text("Transposition table size in MB (UCI Hash: " +
+                                std::to_string(caps.hash_min) + "–" +
+                                std::to_string(caps.hash_max) + ")");
+        if (m_hash_label) m_hash_label->set_visible(true);
+        m_hash.set_visible(true);
+    }
+
+    m_search_row.set_visible(m_threads_supported || m_hash_supported);
+
+    if (!caps.multipv_supported || caps.multipv_max <= 1) {
+        m_multipv_supported = false;
+        m_multipv_max = 1;
+        m_random_mode.set_selected(0);
+        m_random_row.set_visible(false);
+    } else {
+        m_multipv_supported = true;
+        m_multipv_max = caps.multipv_max;
+        m_random_row.set_visible(true);
+    }
+
+    m_updating_controls = prev;
+    update_summary();
+}
+
+bool PlayerCard::elo_supported() const {
+    return m_elo_supported;
+}
+
+bool PlayerCard::threads_supported() const {
+    return m_threads_supported;
+}
+
+bool PlayerCard::hash_supported() const {
+    return m_hash_supported;
+}
+
+bool PlayerCard::multipv_supported() const {
+    return m_multipv_supported;
+}
+
+int PlayerCard::multipv_max() const {
+    return m_multipv_max;
+}
+
+int PlayerCard::randomness() const {
+    if (!m_multipv_supported) return 0;
+    const guint selected = m_random_mode.get_selected();
+    if (selected == GTK_INVALID_LIST_POSITION || selected > 3) return 0;
+    return static_cast<int>(selected);
+}
+
+void PlayerCard::commit_inputs() {
+    if (m_limit_value.get_sensitive()) m_limit_value.update();
+    if (m_threads_supported) m_threads.update();
+    if (m_hash_supported) m_hash.update();
+}
+
 bool PlayerCard::limit_strength() const {
-    return m_limit_strength.get_active();
+    return m_elo_supported && m_limit_strength.get_active();
 }
 
 int PlayerCard::elo() const {
-    return static_cast<int>(m_elo.get_value());
+    return static_cast<int>(std::lround(m_elo.get_value()));
 }
 
 int PlayerCard::depth() const {

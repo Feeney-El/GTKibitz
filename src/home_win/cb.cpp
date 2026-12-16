@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <cctype>
-#include <iostream>
+#include <cmath>
+#include <limits>
+#include <random>
 #include <sstream>
 #include <chrono>
 #include <gtk/gtk.h>
@@ -50,6 +52,104 @@ std::string normalize_option_value(const UciOption& opt, const std::string& valu
     return value;
 }
 
+struct RandomnessProfile {
+    int multipv = 1;
+    double cp_temp = 0.0;
+    double rank_step = 0.0;
+    int max_drop_cp = 0;
+};
+
+RandomnessProfile randomness_profile(int level) {
+    switch (level) {
+    case 1: return {3, 25.0, 15.0, 80};   // Low: subtle variety among top lines
+    case 2: return {5, 80.0, 15.0, 250};  // Medium: varied play and occasional inaccuracies
+    case 3: return {8, 220.0, 10.0, 600}; // High: wide variety and noticeably softer play
+    default: return {1, 0.0, 0.0, 0};     // Off: deterministic bestmove
+    }
+}
+
+struct CandidateMove {
+    int multipv = 1;
+    int depth = 0;
+    int score_cp = 0;
+    bool is_bound = false;
+    std::string uci_move;
+};
+
+bool parse_play_info_line(const std::string& line, CandidateMove& out) {
+    std::istringstream in(line);
+    std::string token;
+    if (!(in >> token) || token != "info") return false;
+
+    out = CandidateMove{};
+    bool has_score = false;
+    while (in >> token) {
+        if (token == "depth") {
+            int d = 0;
+            if (in >> d) out.depth = d;
+        } else if (token == "multipv") {
+            int m = 1;
+            if (in >> m && m >= 1) out.multipv = m;
+        } else if (token == "score") {
+            std::string kind;
+            int val = 0;
+            if (in >> kind >> val) {
+                if (kind == "cp") {
+                    out.score_cp = val;
+                    has_score = true;
+                } else if (kind == "mate") {
+                    out.score_cp = (val >= 0) ? (10000 - val) : (-10000 - val);
+                    has_score = true;
+                }
+            }
+        } else if (token == "lowerbound" || token == "upperbound") {
+            out.is_bound = true;
+        } else if (token == "pv") {
+            if (in >> out.uci_move) break;
+        }
+    }
+    return has_score && !out.uci_move.empty();
+}
+
+std::string pick_randomized_move(const std::map<int, CandidateMove>& by_multipv,
+                                 int level,
+                                 const std::string& fallback_best) {
+    const RandomnessProfile profile = randomness_profile(level);
+    if (profile.multipv <= 1 || by_multipv.empty()) return fallback_best;
+
+    std::vector<CandidateMove> ordered;
+    std::set<std::string> seen_moves;
+    for (const auto& [slot, cand] : by_multipv) {
+        if (cand.uci_move.empty() || !seen_moves.insert(cand.uci_move).second) continue;
+        ordered.push_back(cand);
+    }
+    if (ordered.size() < 2) {
+        return !fallback_best.empty() ? fallback_best : ordered.front().uci_move;
+    }
+
+    int best_score = ordered.front().score_cp;
+    for (const auto& c : ordered) best_score = std::max(best_score, c.score_cp);
+
+    std::vector<size_t> eligible_indices;
+    std::vector<double> weights;
+    for (size_t i = 0; i < ordered.size(); ++i) {
+        const int drop = best_score - ordered[i].score_cp;
+        if (drop > profile.max_drop_cp) continue;
+        const double effective_loss = static_cast<double>(drop) +
+                                      static_cast<double>(i) * profile.rank_step;
+        eligible_indices.push_back(i);
+        weights.push_back(std::exp(-effective_loss / profile.cp_temp));
+    }
+    if (eligible_indices.empty()) {
+        return !fallback_best.empty() ? fallback_best : ordered.front().uci_move;
+    }
+
+    thread_local std::mt19937 rng{std::random_device{}()};
+    std::discrete_distribution<size_t> dist(weights.begin(), weights.end());
+    const size_t chosen_idx = eligible_indices[dist(rng)];
+    return ordered[chosen_idx].uci_move;
+}
+
 std::map<std::string, std::string> build_desired_uci_options(const std::vector<UciOption>& defs,
                                                              const PlaySettings& setup) {
     std::map<std::string, std::string> desired;
@@ -60,11 +160,18 @@ std::map<std::string, std::string> build_desired_uci_options(const std::vector<U
     };
 
     for (const auto& [name, value] : setup.entry.options) apply(name, value);
-    apply("Threads", std::to_string(setup.threads));
-    apply("Hash", std::to_string(setup.hash_mb));
-    apply("UCI_LimitStrength", setup.limit_strength ? "true" : "false");
-    if (setup.limit_strength) {
-        apply("UCI_Elo", std::to_string(setup.elo));
+    if (setup.threads_supported) apply("Threads", std::to_string(setup.threads));
+    if (setup.hash_supported) apply("Hash", std::to_string(setup.hash_mb));
+    if (setup.elo_supported) {
+        apply("UCI_LimitStrength", setup.limit_strength ? "true" : "false");
+        if (setup.limit_strength) {
+            apply("UCI_Elo", std::to_string(setup.elo));
+        }
+    }
+    if (setup.randomness > 0 && setup.multipv_supported) {
+        const int wanted = std::min(randomness_profile(setup.randomness).multipv,
+                                    std::max(1, setup.multipv_max));
+        if (wanted > 1) apply("MultiPV", std::to_string(wanted));
     }
     for (const auto& [name, value] : setup.uci_options) apply(name, value);
     return desired;
@@ -251,6 +358,21 @@ ChessboardTab::ChessboardTab()
     m_hint_dispatcher.connect(
         sigc::mem_fun(*this, &ChessboardTab::on_hint_calculation_finished)
     );
+    m_probe_bridge = std::make_shared<OptionProbeBridge>();
+    m_probe_bridge->dispatcher = &m_probe_dispatcher;
+    m_probe_dispatcher.connect(
+        sigc::mem_fun(*this, &ChessboardTab::on_option_probe_finished)
+    );
+    m_uci_dialog.set_probe_updated_callback([this](const std::string& path, const EngineProbe& probe) {
+        if (!probe.ok) return;
+        m_option_probe_cache[path] = probe;
+        for (bool white : {true, false}) {
+            const auto entry = selected_engine(white);
+            if (entry && entry->path == path) {
+                apply_engine_capabilities(white, *entry, probe, true);
+            }
+        }
+    });
     
     if (auto display = Gdk::Display::get_default()) {
         auto css = Gtk::CssProvider::create();
@@ -277,6 +399,18 @@ ChessboardTab::ChessboardTab()
     m_black_card.signal_search_settings_changed().connect([this]() { on_engine_settings_changed(false); });
     m_white_card.signal_uci_options_requested().connect([this]() { on_uci_options_requested(true); });
     m_black_card.signal_uci_options_requested().connect([this]() { on_uci_options_requested(false); });
+    m_moves.signal_copy_fen_requested().connect([this]() {
+        if (auto display = Gdk::Display::get_default()) {
+            display->get_clipboard()->set_text(m_board.get_fen());
+        }
+    });
+    m_moves.signal_copy_pgn_requested().connect([this]() {
+        const std::string pgn = m_moves.pgn_movetext();
+        if (pgn.empty()) return;
+        if (auto display = Gdk::Display::get_default()) {
+            display->get_clipboard()->set_text(pgn);
+        }
+    });
     AppConfig::instance().signal_engines_changed().connect(sigc::mem_fun(*this, &ChessboardTab::refresh_engine_choices));
     refresh_engine_choices();
     sync_player_types();
@@ -597,6 +731,8 @@ void ChessboardTab::end_game_if_over() {
 void ChessboardTab::sync_player_types() {
     white_is_engine = m_white_card.is_engine();
     black_is_engine = m_black_card.is_engine();
+    update_card_engine_capabilities(true);
+    update_card_engine_capabilities(false);
 
     // If the side that is thinking just stopped being an engine, stop its search and
     // throw away the result; otherwise an engine move would land on a human's turn.
@@ -618,7 +754,6 @@ void ChessboardTab::sync_player_types() {
     bool white_to_move = is_white_turn();
     if ((white_to_move && white_is_engine) || (!white_to_move && black_is_engine)) {
         if (!m_engine_thread.joinable()) {
-            std::cout << "Kicking off engine move..." << std::endl;
             trigger_engine_move();
         }
     }
@@ -637,11 +772,13 @@ void ChessboardTab::refresh_engine_choices() {
         const std::string chosen = engine ? engine->name : "";
         if (chosen != m_card_engine_name[side]) {
             m_card_engine_name[side] = chosen;
+            m_card_probed_path[side].clear();
             PlayerCard& card = white ? m_white_card : m_black_card;
             card.clear_uci_overrides();
             m_side_pending_buttons[side].clear();
             if (engine) card.apply_engine_default_limit(engine->go);
         }
+        update_card_engine_capabilities(white);
     }
 }
 
@@ -651,11 +788,13 @@ void ChessboardTab::on_engine_choice_changed(bool white) {
     const std::string chosen = engine ? engine->name : "";
     if (chosen != m_card_engine_name[side]) {
         m_card_engine_name[side] = chosen;
+        m_card_probed_path[side].clear();
         PlayerCard& card = white ? m_white_card : m_black_card;
         card.clear_uci_overrides();
         m_side_pending_buttons[side].clear();
         if (engine) card.apply_engine_default_limit(engine->go);
     }
+    update_card_engine_capabilities(white);
 
     // If this side is already thinking, stop the search. Its bestmove is discarded by
     // the generation check, and the completion handler starts a fresh search with the
@@ -676,16 +815,199 @@ void ChessboardTab::on_engine_choice_changed(bool white) {
     update_control_states();
 }
 
+void ChessboardTab::apply_engine_capabilities(bool white, const EngineEntry& entry,
+                                              const EngineProbe& probe, bool preserve_existing) {
+    const int side = white ? 0 : 1;
+    PlayerCard& card = white ? m_white_card : m_black_card;
+    m_card_probed_path[side] = entry.path;
+
+    EngineCardCapabilities caps;
+    if (!probe.ok) {
+        card.set_engine_capabilities(caps);
+        return;
+    }
+
+    auto find_ci = [](const std::map<std::string, std::string>& opts,
+                      const std::string& key) -> const std::string* {
+        for (const auto& [k, v] : opts) {
+            if (iequals(k, key)) return &v;
+        }
+        return nullptr;
+    };
+    auto clamp_to_int = [](long long v) -> int {
+        return static_cast<int>(std::clamp<long long>(
+            v, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()));
+    };
+    auto parse_int_value = [&](const std::string& text, int& out) -> bool {
+        try {
+            size_t pos = 0;
+            const long long v = std::stoll(text, &pos);
+            if (pos != text.size()) return false;
+            out = clamp_to_int(v);
+            return true;
+        } catch (...) {
+            return false;
+        }
+    };
+
+    // UCI_LimitStrength + UCI_Elo
+    const UciOption* limit_opt = find_declared_option(probe.option_defs, "UCI_LimitStrength");
+    const UciOption* elo_opt = find_declared_option(probe.option_defs, "UCI_Elo");
+    if (limit_opt && limit_opt->type == UciOptionType::Check &&
+        elo_opt && elo_opt->type == UciOptionType::Spin &&
+        elo_opt->max_value > elo_opt->min_value) {
+        caps.elo_supported = true;
+        caps.elo_min = clamp_to_int(elo_opt->min_value);
+        caps.elo_max = clamp_to_int(elo_opt->max_value);
+        caps.elo_active_default = iequals(limit_opt->default_value, "true");
+        caps.elo_default = std::clamp(1500, caps.elo_min, caps.elo_max);
+        parse_int_value(elo_opt->default_value, caps.elo_default);
+
+        if (const std::string* cfg_limit = find_ci(entry.options, "UCI_LimitStrength")) {
+            caps.elo_active_default = iequals(*cfg_limit, "true");
+        }
+        if (const std::string* cfg_elo = find_ci(entry.options, "UCI_Elo")) {
+            parse_int_value(*cfg_elo, caps.elo_default);
+        }
+        if (preserve_existing && card.elo_supported()) {
+            caps.elo_active_default = card.limit_strength();
+            caps.elo_default = card.elo();
+        }
+        if (const std::string* ov_limit = find_ci(card.uci_overrides(), "UCI_LimitStrength")) {
+            caps.elo_active_default = iequals(*ov_limit, "true");
+        }
+        if (const std::string* ov_elo = find_ci(card.uci_overrides(), "UCI_Elo")) {
+            parse_int_value(*ov_elo, caps.elo_default);
+        }
+        caps.elo_default = std::clamp(caps.elo_default, caps.elo_min, caps.elo_max);
+    }
+
+    // Threads
+    const UciOption* threads_opt = find_declared_option(probe.option_defs, "Threads");
+    if (threads_opt && threads_opt->type == UciOptionType::Spin &&
+        threads_opt->max_value > threads_opt->min_value) {
+        caps.threads_supported = true;
+        caps.threads_min = clamp_to_int(threads_opt->min_value);
+        caps.threads_max = clamp_to_int(threads_opt->max_value);
+        caps.threads_default = std::clamp(1, caps.threads_min, caps.threads_max);
+        parse_int_value(threads_opt->default_value, caps.threads_default);
+
+        if (const std::string* cfg_threads = find_ci(entry.options, "Threads")) {
+            parse_int_value(*cfg_threads, caps.threads_default);
+        }
+        if (preserve_existing && card.threads_supported()) {
+            caps.threads_default = card.threads();
+        }
+        if (const std::string* ov_threads = find_ci(card.uci_overrides(), "Threads")) {
+            parse_int_value(*ov_threads, caps.threads_default);
+        }
+        caps.threads_default = std::clamp(caps.threads_default, caps.threads_min, caps.threads_max);
+    }
+
+    // Hash
+    const UciOption* hash_opt = find_declared_option(probe.option_defs, "Hash");
+    if (hash_opt && hash_opt->type == UciOptionType::Spin &&
+        hash_opt->max_value > hash_opt->min_value) {
+        caps.hash_supported = true;
+        caps.hash_min = clamp_to_int(hash_opt->min_value);
+        caps.hash_max = clamp_to_int(hash_opt->max_value);
+        caps.hash_default = std::clamp(128, caps.hash_min, caps.hash_max);
+        parse_int_value(hash_opt->default_value, caps.hash_default);
+
+        if (const std::string* cfg_hash = find_ci(entry.options, "Hash")) {
+            parse_int_value(*cfg_hash, caps.hash_default);
+        }
+        if (preserve_existing && card.hash_supported()) {
+            caps.hash_default = card.hash_mb();
+        }
+        if (const std::string* ov_hash = find_ci(card.uci_overrides(), "Hash")) {
+            parse_int_value(*ov_hash, caps.hash_default);
+        }
+        caps.hash_default = std::clamp(caps.hash_default, caps.hash_min, caps.hash_max);
+    }
+
+    // MultiPV (used for randomized move sampling)
+    const UciOption* multipv_opt = find_declared_option(probe.option_defs, "MultiPV");
+    if (multipv_opt && multipv_opt->type == UciOptionType::Spin && multipv_opt->max_value > 1) {
+        caps.multipv_supported = true;
+        caps.multipv_max = clamp_to_int(multipv_opt->max_value);
+    }
+
+    card.set_engine_capabilities(caps);
+}
+
+void ChessboardTab::update_card_engine_capabilities(bool white) {
+    const int side = white ? 0 : 1;
+    PlayerCard& card = white ? m_white_card : m_black_card;
+    if (!card.is_engine()) return;
+
+    const auto entry = selected_engine(white);
+    if (!entry) {
+        m_card_probed_path[side].clear();
+        card.set_engine_capabilities(EngineCardCapabilities{});
+        return;
+    }
+
+    if (m_card_probed_path[side] == entry->path) return;
+
+    if (auto it = m_option_probe_cache.find(entry->path);
+        it != m_option_probe_cache.end() && it->second.ok) {
+        apply_engine_capabilities(white, *entry, it->second);
+        return;
+    }
+
+    card.set_engine_capabilities(EngineCardCapabilities{});
+    if (!m_probes_in_flight.insert(entry->path).second) return;
+
+    const std::string path = entry->path;
+    auto bridge = m_probe_bridge;
+    probe_engine_async(path, [bridge, path](EngineProbe probe) {
+        std::lock_guard<std::mutex> lock(bridge->mutex);
+        if (!bridge->alive) return;
+        bridge->completed.emplace_back(path, std::move(probe));
+        if (bridge->dispatcher) bridge->dispatcher->emit();
+    });
+}
+
+void ChessboardTab::on_option_probe_finished() {
+    std::vector<std::pair<std::string, EngineProbe>> completed;
+    {
+        std::lock_guard<std::mutex> lock(m_probe_bridge->mutex);
+        completed.swap(m_probe_bridge->completed);
+    }
+
+    for (auto& [path, probe] : completed) {
+        m_probes_in_flight.erase(path);
+        if (probe.ok) {
+            m_option_probe_cache[path] = probe;
+            m_uci_dialog.cache_probe(path, probe);
+        }
+        for (bool white : {true, false}) {
+            const auto entry = selected_engine(white);
+            if (entry && entry->path == path) {
+                apply_engine_capabilities(white, *entry, probe);
+            }
+        }
+    }
+}
+
 void ChessboardTab::on_uci_options_requested(bool white) {
     const auto entry = selected_engine(white);
     if (!entry) return;
 
     PlayerCard& card = white ? m_white_card : m_black_card;
+    card.commit_inputs();
     std::map<std::string, std::string> current_values = entry->options;
-    current_values["Threads"] = std::to_string(card.threads());
-    current_values["Hash"] = std::to_string(card.hash_mb());
-    current_values["UCI_LimitStrength"] = card.limit_strength() ? "true" : "false";
-    current_values["UCI_Elo"] = std::to_string(card.elo());
+    if (card.threads_supported()) {
+        current_values["Threads"] = std::to_string(card.threads());
+    }
+    if (card.hash_supported()) {
+        current_values["Hash"] = std::to_string(card.hash_mb());
+    }
+    if (card.elo_supported()) {
+        current_values["UCI_LimitStrength"] = card.limit_strength() ? "true" : "false";
+        current_values["UCI_Elo"] = std::to_string(card.elo());
+    }
     for (const auto& [name, value] : card.uci_overrides()) {
         current_values[name] = value;
     }
@@ -739,13 +1061,20 @@ std::optional<EngineEntry> ChessboardTab::selected_engine(bool white) const {
 
 PlaySettings ChessboardTab::play_settings_for(bool white, const EngineEntry& entry) {
     const int side = white ? 0 : 1;
-    const PlayerCard& card = white ? m_white_card : m_black_card;
+    PlayerCard& card = white ? m_white_card : m_black_card;
+    card.commit_inputs();
     PlaySettings setup;
     setup.entry = entry;
+    setup.elo_supported = card.elo_supported();
     setup.limit_strength = card.limit_strength();
     setup.elo = card.elo();
+    setup.threads_supported = card.threads_supported();
     setup.threads = card.threads();
+    setup.hash_supported = card.hash_supported();
     setup.hash_mb = card.hash_mb();
+    setup.multipv_supported = card.multipv_supported();
+    setup.multipv_max = card.multipv_max();
+    setup.randomness = card.randomness();
     setup.depth = card.depth();
     setup.limit = card.search_limit();
     setup.uci_options = card.uci_overrides();
@@ -889,19 +1218,46 @@ void ChessboardTab::run_engine_calculation(bool white, PlaySettings setup, unsig
     // The UI thread snapshotted the full history (start FEN + every UCI move) before
     // starting this worker. Replaying the moves lets the engine detect threefold
     // repetition and the fifty-move rule instead of judging an isolated position.
-    std::cout << "Engine " << setup.entry.name << ": " << position_cmd << std::endl;
     chess_engine_send(engine, position_cmd.c_str());
 
     const std::string go_cmd = build_play_go_command(setup);
-    std::cout << "Engine " << setup.entry.name << ": " << go_cmd << std::endl;
     chess_engine_send(engine, go_cmd.c_str());
 
-    char* raw_move = chess_engine_read_until(engine, "bestmove");
+    std::string chosen_move;
+    if (setup.randomness > 0 && setup.multipv_supported) {
+        std::map<int, CandidateMove> by_multipv;
+        std::string bestmove;
+        for (;;) {
+            char* raw = chess_engine_read_line(engine);
+            if (!raw) break;
+            const std::string line(raw);
+            chess_engine_free_string(raw);
+
+            if (line.rfind("bestmove", 0) == 0) {
+                bestmove = extract_move_from_bestmove(line.c_str());
+                break;
+            }
+            CandidateMove cand;
+            if (parse_play_info_line(line, cand)) {
+                auto it = by_multipv.find(cand.multipv);
+                if (it == by_multipv.end() ||
+                    (!cand.is_bound && (it->second.is_bound || cand.depth >= it->second.depth))) {
+                    by_multipv[cand.multipv] = std::move(cand);
+                }
+            }
+        }
+        chosen_move = pick_randomized_move(by_multipv, setup.randomness, bestmove);
+    } else {
+        char* raw_move = chess_engine_read_until(engine, "bestmove");
+        if (raw_move) {
+            chosen_move = extract_move_from_bestmove(raw_move);
+            chess_engine_free_string(raw_move);
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(m_engine_mutex);
-        if (raw_move) {
-            m_engine_best_move = extract_move_from_bestmove(raw_move);
-            chess_engine_free_string(raw_move);
+        if (!chosen_move.empty()) {
+            m_engine_best_move = std::move(chosen_move);
         }
         m_engine_result_generation = generation;
     }
@@ -913,6 +1269,9 @@ void ChessboardTab::run_hint_calculation(bool white, PlaySettings setup, unsigne
                                         std::string position_cmd) {
     BusyFlag busy{m_hint_busy};
     if (m_shutting_down) return;
+
+    // Hints should always show the engine's deterministic best move, not a randomized sample.
+    setup.randomness = 0;
 
     ChessEngine* engine = ensure_side_engine(white ? 0 : 1, setup);
     if (!engine) {
@@ -1160,6 +1519,11 @@ void ChessboardTab::stop_engine_thread(bool force_kill) {
 }
 
 ChessboardTab::~ChessboardTab() {
+    if (m_probe_bridge) {
+        std::lock_guard<std::mutex> lock(m_probe_bridge->mutex);
+        m_probe_bridge->alive = false;
+        m_probe_bridge->dispatcher = nullptr;
+    }
     m_uci_dialog.close();
     m_clock_timer.disconnect();
     m_shutting_down = true;

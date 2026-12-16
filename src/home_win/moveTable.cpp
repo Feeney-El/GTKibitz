@@ -36,6 +36,41 @@ MoveTable::MoveTable() {
 
     append(m_header);
     append(m_scrolled);
+
+    m_menu.set_parent(*this);
+    m_menu.set_has_arrow(false);
+    m_menu.set_halign(Gtk::Align::START);
+    m_menu_box.set_margin(4);
+    m_menu.set_child(m_menu_box);
+    m_copy_fen_item = add_menu_item("Copy current FEN", m_signal_copy_fen);
+    m_copy_pgn_item = add_menu_item("Copy PGN till now", m_signal_copy_pgn);
+
+    m_right_click = Gtk::GestureClick::create();
+    m_right_click->set_button(GDK_BUTTON_SECONDARY);
+    m_right_click->set_propagation_phase(Gtk::PropagationPhase::CAPTURE);
+    m_right_click->signal_pressed().connect([this](int, double x, double y) {
+        m_right_click->set_state(Gtk::EventSequenceState::CLAIMED);
+        if (m_copy_pgn_item) m_copy_pgn_item->set_sensitive(!m_rows.empty());
+        m_menu.set_pointing_to(Gdk::Rectangle(static_cast<int>(x), static_cast<int>(y), 1, 1));
+        m_menu.popup();
+    });
+    add_controller(m_right_click);
+}
+
+MoveTable::~MoveTable() {
+    if (m_menu.get_parent()) m_menu.unparent();
+}
+
+Gtk::Button* MoveTable::add_menu_item(const Glib::ustring& label, sigc::signal<void()>& signal) {
+    auto* item = Gtk::make_managed<Gtk::Button>(label);
+    item->add_css_class("flat");
+    item->set_halign(Gtk::Align::FILL);
+    item->signal_clicked().connect([this, &signal]() {
+        m_menu.popdown();
+        signal.emit();
+    });
+    m_menu_box.append(*item);
+    return item;
 }
 
 void MoveTable::install_css() {
@@ -108,12 +143,13 @@ void MoveTable::append_move(const std::string& san) {
         row->append(*black);
 
         m_body.append(*row);
-        m_rows.push_back({row, white, black});
+        m_rows.push_back({row, white, black, san, ""});
         cell = white;
     } else {
         if (m_rows.empty()) return; // No row open: nothing to fill.
         Row& row = m_rows.back();
         row.black->set_text(san);
+        row.black_san = san;
         cell = row.black;
     }
 
@@ -140,6 +176,7 @@ void MoveTable::remove_last_move() {
         // The newest ply is Black's move in the open row.
         Row& row = m_rows.back();
         row.black->set_text("");
+        row.black_san.clear();
         m_white_to_move = false;
         if (m_current) m_current->remove_css_class("move-table-current");
         m_current = row.white;
@@ -161,9 +198,22 @@ void MoveTable::remove_last_move() {
 }
 
 void MoveTable::clear() {
+    if (m_menu.get_visible()) m_menu.popdown();
     if (m_current) m_current->remove_css_class("move-table-current");
     m_current = nullptr;
     for (const Row& row : m_rows) m_body.remove(*row.box);
     m_rows.clear();
     m_white_to_move = true;
+}
+
+std::string MoveTable::pgn_movetext() const {
+    std::string out;
+    for (size_t i = 0; i < m_rows.size(); ++i) {
+        if (!out.empty()) out += ' ';
+        out += std::to_string(i + 1) + ". " + m_rows[i].white_san;
+        if (!m_rows[i].black_san.empty()) {
+            out += ' ' + m_rows[i].black_san;
+        }
+    }
+    return out;
 }

@@ -38,10 +38,14 @@ Both colours use it, so their panels are identical by construction.
   defect — Black stacked its controls vertically while White laid them side by side and offered no
   engine fields at all — and a shared widget makes that class of drift impossible.
 - **A card shows one type's fields at a time**, in a `Gtk::Stack` (crossfade): Human → name, time
-  control presets and clock spinners; Engine → engine selector + `UCI…` options button, optional
-  `Limit Elo` toggle + Elo slider, search limit selector (`Depth`, `Nodes`, `Time (ms)`, or
-  `Engine default`) + value spinner, and `Threads` / `Hash MB`. A stack keeps the card at the height
-  of its tallest page, so switching type does not make the row jump.
+  control presets and clock spinners; Engine → engine selector + `UCI…` options button, search limit
+  selector (`Depth`, `Nodes`, `Time (ms)`, or `Engine default`) + value spinner, and only the
+  UCI-backed quick controls that the selected engine actually declares in its `uci` reply (`Limit
+  Elo` toggle + Elo slider when both `UCI_LimitStrength` and `UCI_Elo` are declared; `Threads` and
+  `Hash MB` spinners only when declared; `Random` dropdown `Off / Low / Medium / High` when
+  `MultiPV > 1` is declared, sampling across the engine's top `MultiPV` lines by centipawn/rank
+  softmax), each bound to the engine's probed min/max range. A stack keeps the card at the height of
+  its tallest page, so switching type does not make the row jump.
 - **Time control is preset-first**: 1|0, 3|2, 10|5, 30|0 fill the clock spinners and lock them, and
   Custom unlocks both. Presentation-wise this is the familiar choice; it also makes an inconsistent
   preset/clock pair impossible to display.
@@ -109,6 +113,9 @@ Both colours use it, so their panels are identical by construction.
 - **Hint runs through the side-to-move engine without playing a move.** It uses the side's Play
   settings, draws the engine's best move as a blue arrow, and discards the result if the position
   changes, Stop/Restart is pressed, or the search is cancelled. Any move clears the hint arrow.
+- **Move table context menu.** Right-clicking anywhere in `MoveTable` opens a popover with **Copy
+  current FEN** (copies the current board FEN) and **Copy PGN till now** (copies the SAN movetext
+  recorded so far; disabled when no moves have been played).
 - **The engine receives the whole game, not a FEN snapshot.** Before each search the board builds
   `position fen <start FEN> moves <every UCI move>`, snapshots it on the GUI thread, and passes the
   copy to the engine worker. Replaying the moves is what lets the engine apply threefold repetition

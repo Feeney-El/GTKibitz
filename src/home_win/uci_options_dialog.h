@@ -29,9 +29,15 @@ class UciOptionsDialog {
 public:
     using ApplyCallback = std::function<void(const std::map<std::string, std::string>& overrides)>;
     using ButtonCallback = std::function<void(const std::string& option_name)>;
+    using ProbeUpdatedCallback = std::function<void(const std::string& path, const EngineProbe& probe)>;
 
     UciOptionsDialog();
     ~UciOptionsDialog();
+
+    // Seeds the dialog's per-path cache with an already-completed probe, and registers a callback
+    // notified whenever the dialog completes a fresh probe (e.g. via Re-probe).
+    void cache_probe(const std::string& path, const EngineProbe& probe);
+    void set_probe_updated_callback(ProbeUpdatedCallback callback);
 
     // Opens the dialog for `entry`. `current_values` supplies the currently active option values
     // (including card-synced values like Threads/Hash/UCI_Elo/UCI_LimitStrength and any prior
@@ -99,6 +105,7 @@ private:
     std::map<std::string, std::string> m_current_values;
     ApplyCallback m_on_apply;
     ButtonCallback m_on_button;
+    ProbeUpdatedCallback m_on_probe_updated;
 
     unsigned long m_request_id = 0;
     Glib::Dispatcher m_probe_dispatcher;

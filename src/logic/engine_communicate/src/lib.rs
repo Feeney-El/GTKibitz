@@ -110,8 +110,7 @@ impl ChessEngine {
         let mut process = self.process.lock().unwrap();
         let deadline = Instant::now() + QUIT_GRACE;
         loop {
-            if let Some(status) = process.try_wait()? {
-                println!("Engine exited with status: {}", status);
+            if process.try_wait()?.is_some() {
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -122,7 +121,6 @@ impl ChessEngine {
 
         // 3. It ignored quit. Kill it: this also closes its output, which ends any read
         //    still waiting for a bestmove. Then reap it.
-        println!("Engine did not exit within {:?} of quit. Killing it.", QUIT_GRACE);
         let _ = process.kill();
         process.wait().map(|_| ())
     }

@@ -156,6 +156,14 @@ void UciOptionsDialog::open(Gtk::Window* parent,
     m_window.present();
 }
 
+void UciOptionsDialog::cache_probe(const std::string& path, const EngineProbe& probe) {
+    if (probe.ok) m_probe_cache[path] = probe;
+}
+
+void UciOptionsDialog::set_probe_updated_callback(ProbeUpdatedCallback callback) {
+    m_on_probe_updated = std::move(callback);
+}
+
 void UciOptionsDialog::close() {
     m_window.hide();
 }
@@ -213,6 +221,7 @@ void UciOptionsDialog::on_probe_finished() {
     }
 
     m_probe_cache[path] = probe;
+    if (m_on_probe_updated) m_on_probe_updated(path, probe);
     populate_rows(probe);
 }
 
