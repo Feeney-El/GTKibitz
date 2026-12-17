@@ -5,6 +5,7 @@
 #include <gtkmm/window.h>
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
+#include <gtkmm/gesturedrag.h>
 #include <gtkmm/label.h>
 #include <gdkmm/texture.h>
 #include <gdkmm/frameclock.h>
@@ -88,6 +89,8 @@ public:
     void set_arrows(const std::vector<BoardArrow>& arrows);
     void set_arrow(const std::string& uci_move, const std::string& color = "#1A73E8");
     void clear_arrow();
+    // Clears any user-drawn right-click thinking arrows and square highlights.
+    void clear_user_arrows();
 
     // The position the captured-piece rows count from: every piece a side has lost since then is
     // shown beside the board. The default is the standard starting position, which is what the Play
@@ -115,13 +118,17 @@ public:
 protected:
     // GTK4 GPU scene-graph rendering & input handlers
     void snapshot_vfunc(const Glib::RefPtr<Gtk::Snapshot>& snapshot) override;
-    void on_mouse_clicked(int n_press, double x, double y);
-    // Drag a piece to a square. A press that does not move is a click (on_mouse_clicked).
+    // Drag a piece to a square. Left press selects immediately; a press that moves is a drag.
     void on_drag_begin(double x, double y);
     void on_drag_update(double offset_x, double offset_y);
     void on_drag_end(double offset_x, double offset_y);
     // A cancelled gesture never gets drag-end: drop the lift so no piece is left floating.
     void on_drag_cancel(Gdk::EventSequence* sequence);
+    // Right-click drag draws user thinking arrows (or toggles a square ring on a single-square click).
+    void on_right_drag_begin(double x, double y);
+    void on_right_drag_update(double offset_x, double offset_y);
+    void on_right_drag_end(double offset_x, double offset_y);
+    void on_right_drag_cancel(Gdk::EventSequence* sequence);
 
 private:
     enum PieceId : uint8_t {
@@ -167,6 +174,7 @@ private:
     void rebuild_legal_textures(int sq_dev_w, int sq_dev_h);
     void ensure_strip_textures(double board_w, double tex_scale);
     void ensure_arrows_texture(double board_w, double board_h, int board_dev_w, int board_dev_h);
+    void ensure_user_arrows_texture(double board_w, double board_h, int board_dev_w, int board_dev_h);
     void ensure_annotation_texture(double sq_w, double sq_h, double tex_scale);
     void ensure_eval_label_texture(double tex_scale);
 
@@ -193,6 +201,7 @@ private:
     bool animation_running() const { return m_animating && m_anim_progress < 1.0; }
     void board_layout(int width, int height, double& offset_x, double& offset_y, double& scaled) const;
     bool square_at(double x, double y, int& row, int& col) const;
+    bool is_legal_destination(int row, int col) const;
     void select_square(int row, int col);
     bool play_selected_to(int row, int col, bool animate = true);
     std::string show_prom_alert();
@@ -227,6 +236,8 @@ private:
     double m_press_x = 0.0;
     double m_press_y = 0.0;
     bool m_dragging = false;
+    bool m_press_was_already_selected = false;
+    bool m_press_was_legal_dest = false;
     double m_drag_x = 0.0;
     double m_drag_y = 0.0;
 
@@ -240,6 +251,24 @@ private:
     int m_hover_col = -1;
     // Drop preview from the pointer position; clears the pair off the board or over the origin.
     void update_hover_square(double x, double y);
+
+    struct UserArrow {
+        int from_row = -1;
+        int from_col = -1;
+        int to_row = -1;
+        int to_col = -1;
+        std::string color;
+    };
+    Glib::RefPtr<Gtk::GestureDrag> m_right_drag_gesture;
+    std::vector<UserArrow> m_user_arrows;
+    bool m_right_dragging = false;
+    double m_right_press_x = 0.0;
+    double m_right_press_y = 0.0;
+    int m_right_from_row = -1;
+    int m_right_from_col = -1;
+    int m_right_to_row = -1;
+    int m_right_to_col = -1;
+    std::string m_right_color = "#F59E0B";
 
     std::vector<BoardArrow> m_arrows;
 
@@ -290,6 +319,7 @@ private:
     bool m_coords_dirty = true;
     bool m_strips_dirty = true;
     bool m_arrows_dirty = true;
+    bool m_user_arrows_dirty = true;
     bool m_annotation_dirty = true;
     bool m_eval_label_dirty = true;
 
@@ -301,6 +331,7 @@ private:
     Glib::RefPtr<Gdk::Texture> m_top_strip_texture;
     Glib::RefPtr<Gdk::Texture> m_bottom_strip_texture;
     Glib::RefPtr<Gdk::Texture> m_arrows_texture;
+    Glib::RefPtr<Gdk::Texture> m_user_arrows_texture;
     Glib::RefPtr<Gdk::Texture> m_annotation_texture;
     Glib::RefPtr<Gdk::Texture> m_eval_label_texture;
     float m_eval_label_w = 0.0f;

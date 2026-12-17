@@ -106,20 +106,21 @@ both paths at once.
   `.expect("Failed to parse FEN")`, and the release profile sets `panic = "abort"`, so a bad FEN
   reaching it kills the process rather than returning an error.
 
-- **A click selects, or moves the selection, in one press.** With a piece selected, a click on a legal
-  destination plays the move. A click on any other square clears the selection and selects the clicked
-  piece, if the square holds one, so switching to another piece takes one click. A click on an empty
-  square or the selected square only clears the selection.
-- **A pressed piece lifts at once, and a press that does not move is a click.** The press itself starts
-  the lift: the piece is drawn centred on the pointer and its origin square is empty before the pointer
-  has travelled at all, the way chess.com and lichess pick a piece up on mousedown. `Gtk::GestureDrag`
-  begins tracking at that same press, so the lift and the drag share one gesture; past 4 px of travel
-  the piece is selected and its legal destinations appear, and under the threshold it already follows
-  the pointer. While a piece is held, the square under the pointer is filled grey as the drop preview —
-  not the origin square, which keeps its selection highlight. Releasing on a legal destination plays
-  the move (promotion asks as a click does). Releasing on the origin keeps the piece selected.
-  Releasing anywhere else, or off the board, cancels. A release without travel is a click, recognised
-  at release rather than at press.
+- **A press selects, and lifts the piece, immediately.** Pressing the left button on a piece selects
+  it and shows its legal destination markers at once (without waiting for mouse release or drag
+  travel), while lifting the piece under the pointer so it can be dragged seamlessly. Releasing
+  without drag keeps a freshly pressed piece selected; pressing an already-selected piece and
+  releasing without drag toggles selection off. With a piece selected, pressing and releasing on a
+  legal destination plays the move (without lifting an enemy piece on a capture square). Dragging
+  past 4 px shows a grey drop preview on hovered squares; releasing on a legal destination plays the
+  move immediately (`animate = false`), releasing on the origin keeps the piece selected, and
+  releasing elsewhere cancels.
+- **Right-click drag draws thinking arrows.** A secondary-button drag from one square to another
+  shows a live preview arrow and toggles a user thinking arrow on release (orange by default;
+  Shift = red, Ctrl = green, Alt = blue). Right-clicking a single square without dragging toggles a
+  ring highlight on that square. User arrows live on their own cached layer above engine suggestion
+  arrows, survive engine `set_arrows()` updates and `flip_board()`, and clear on any left-click or
+  position change (`play_move`, `undo_move`, `set_fen`).
 
 ## Coordinates
 

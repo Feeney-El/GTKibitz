@@ -350,13 +350,26 @@ ChessboardWidget::ChessboardWidget() {
     m_material_baseline = kStartFen;
     set_fen(m_material_baseline);
 
-    // 4. Setup Mouse Gesture: a press that moves is a drag, anything else is a click.
+    // 4. Setup Mouse Gestures: left press/drag selects & moves pieces; right drag draws thinking arrows.
     auto drag_gesture = Gtk::GestureDrag::create();
+    drag_gesture->set_button(GDK_BUTTON_PRIMARY);
     drag_gesture->signal_drag_begin().connect(sigc::mem_fun(*this, &ChessboardWidget::on_drag_begin));
     drag_gesture->signal_drag_update().connect(sigc::mem_fun(*this, &ChessboardWidget::on_drag_update));
     drag_gesture->signal_drag_end().connect(sigc::mem_fun(*this, &ChessboardWidget::on_drag_end));
     drag_gesture->signal_cancel().connect(sigc::mem_fun(*this, &ChessboardWidget::on_drag_cancel));
     add_controller(drag_gesture);
+
+    m_right_drag_gesture = Gtk::GestureDrag::create();
+    m_right_drag_gesture->set_button(GDK_BUTTON_SECONDARY);
+    m_right_drag_gesture->signal_drag_begin().connect(
+        sigc::mem_fun(*this, &ChessboardWidget::on_right_drag_begin));
+    m_right_drag_gesture->signal_drag_update().connect(
+        sigc::mem_fun(*this, &ChessboardWidget::on_right_drag_update));
+    m_right_drag_gesture->signal_drag_end().connect(
+        sigc::mem_fun(*this, &ChessboardWidget::on_right_drag_end));
+    m_right_drag_gesture->signal_cancel().connect(
+        sigc::mem_fun(*this, &ChessboardWidget::on_right_drag_cancel));
+    add_controller(m_right_drag_gesture);
 }
 
 ChessboardWidget::~ChessboardWidget() {
@@ -575,6 +588,7 @@ bool ChessboardWidget::set_fen(const std::string& fen, bool keep_evaluation, boo
     }
     update_captured_pieces();
     clear_selection();
+    clear_user_arrows();
     // A new position has no last move: drop the previous one's highlight.
     m_uci_move_list.clear();
     update_last_move_squares();
@@ -671,6 +685,20 @@ void ChessboardWidget::clear_arrow() {
     queue_draw();
 }
 
+void ChessboardWidget::clear_user_arrows() {
+    const bool had_any = !m_user_arrows.empty() || m_right_dragging;
+    m_user_arrows.clear();
+    m_right_dragging = false;
+    m_right_from_row = -1;
+    m_right_from_col = -1;
+    m_right_to_row = -1;
+    m_right_to_col = -1;
+    if (!had_any) return;
+    m_user_arrows_dirty = true;
+    m_user_arrows_texture.reset();
+    queue_draw();
+}
+
 void ChessboardWidget::clear_evaluation() {
     if (m_eval_tick_id != 0) {
         remove_tick_callback(m_eval_tick_id);
@@ -715,6 +743,7 @@ void ChessboardWidget::flip_board() {
     m_coords_dirty = true;
     m_strips_dirty = true;
     if (!m_arrows.empty()) m_arrows_dirty = true;
+    if (!m_user_arrows.empty() || m_right_dragging) m_user_arrows_dirty = true;
     queue_draw();
 }
 
@@ -765,6 +794,7 @@ bool ChessboardWidget::play_move(const std::string& uci_move, bool animate) {
         update_board_from_fen();
         update_last_move_squares();
         clear_selection();
+        clear_user_arrows();
         if (!m_arrows.empty()) m_arrows_dirty = true;
 
         // A click lands with the piece, so it goes before the glide starts rather than with it.
@@ -831,6 +861,7 @@ bool ChessboardWidget::undo_move() {
     update_board_from_fen();
     update_last_move_squares();
     clear_selection();
+    clear_user_arrows();
     if (!m_arrows.empty()) m_arrows_dirty = true;
     queue_draw();
     return true;
@@ -1082,6 +1113,13 @@ void ChessboardWidget::update_hover_square(double x, double y) {
     m_hover_col = col;
 }
 
+bool ChessboardWidget::is_legal_destination(int row, int col) const {
+    for (const auto& target : m_legal_targets) {
+        if (target.row == row && target.col == col) return true;
+    }
+    return false;
+}
+
 void ChessboardWidget::select_square(int row, int col) {
     m_select_row = row;
     m_select_col = col;
@@ -1128,44 +1166,17 @@ bool ChessboardWidget::play_selected_to(int log_row, int log_col, bool animate) 
     return true;
 }
 
-void ChessboardWidget::on_mouse_clicked(int /* n_press */, double x, double y) {
-    if (!m_board_surface || !m_input_enabled) return;
-
-    int log_row = -1;
-    int log_col = -1;
-    if (!square_at(x, y, log_row, log_col)) {
-        clear_selection();
-        queue_draw();
-        return;
-    }
-
-    // Clicked the selected square -> deselect
-    if (m_select_row == log_row && m_select_col == log_col) {
-        clear_selection();
-        queue_draw();
-        return;
-    }
-
-    // A legal destination is played.
-    if (play_selected_to(log_row, log_col)) {
-        queue_draw();
-        return;
-    }
-
-    // Not a destination: the clicked square may hold another piece, which is selected instead.
-    clear_selection();
-    if (m_board_pieces[log_row][log_col] != PieceNone) {
-        select_square(log_row, log_col);
-    }
-    queue_draw();
-}
-
 void ChessboardWidget::on_drag_begin(double x, double y) {
+    // Any left press clears user-drawn thinking arrows, matching lichess/chess.com.
+    clear_user_arrows();
+
     m_press_x = x;
     m_press_y = y;
     m_press_row = -1;
     m_press_col = -1;
     m_dragging = false;
+    m_press_was_already_selected = false;
+    m_press_was_legal_dest = false;
     m_lifted = false;
     m_hover_row = -1;
     m_hover_col = -1;
@@ -1173,17 +1184,39 @@ void ChessboardWidget::on_drag_begin(double x, double y) {
 
     int row = -1;
     int col = -1;
-    if (square_at(x, y, row, col) && m_board_pieces[row][col] != PieceNone) {
+    if (!square_at(x, y, row, col)) {
+        clear_selection();
+        queue_draw();
+        return;
+    }
+
+    // Pressing a legal destination for the already-selected piece (including an enemy capture
+    // square) commits the move on release without lifting or selecting that target square.
+    if (m_select_row >= 0 && m_select_col >= 0 && is_legal_destination(row, col)) {
         m_press_row = row;
         m_press_col = col;
-        // Hold effect: the piece is lifted on the press itself and drawn centred on the pointer, so
-        // a click that never moves still reads as picking the piece up. The drag proper (selection,
-        // legal-move dots) only starts once the pointer passes kDragThreshold in on_drag_update.
+        m_press_was_legal_dest = true;
+        return;
+    }
+
+    if (m_board_pieces[row][col] != PieceNone) {
+        m_press_row = row;
+        m_press_col = col;
+        m_press_was_already_selected = (m_select_row == row && m_select_col == col);
+        // Select immediately on mouse press so legal-move markers appear right away rather than
+        // waiting for mouse release or drag travel.
+        if (!m_press_was_already_selected) {
+            select_square(row, col);
+        }
         m_lifted = true;
         m_drag_x = x;
         m_drag_y = y;
         queue_draw();
+        return;
     }
+
+    clear_selection();
+    queue_draw();
 }
 
 void ChessboardWidget::on_drag_update(double offset_x, double offset_y) {
@@ -1203,7 +1236,6 @@ void ChessboardWidget::on_drag_update(double offset_x, double offset_y) {
             return;
         }
         m_dragging = true;
-        select_square(m_press_row, m_press_col);
         queue_draw();
         return;
     }
@@ -1217,25 +1249,47 @@ void ChessboardWidget::on_drag_end(double offset_x, double offset_y) {
     m_hover_row = -1;
     m_hover_col = -1;
 
-    if (!m_dragging) {
-        // No real movement: this is a click at the press point.
-        const double x = m_press_x;
-        const double y = m_press_y;
-        m_press_row = -1;
-        m_press_col = -1;
-        on_mouse_clicked(0, x, y);
-        return;
-    }
-
     const int from_row = m_press_row;
     const int from_col = m_press_col;
+    const bool was_already_selected = m_press_was_already_selected;
+    const bool was_legal_dest = m_press_was_legal_dest;
+    const bool was_dragging = m_dragging;
+
     m_dragging = false;
+    m_press_was_already_selected = false;
+    m_press_was_legal_dest = false;
     m_press_row = -1;
     m_press_col = -1;
 
+    if (!m_board_surface || !m_input_enabled) {
+        queue_draw();
+        return;
+    }
+
     int row = -1;
     int col = -1;
-    if (!square_at(m_press_x + offset_x, m_press_y + offset_y, row, col)) {
+    const bool on_board = square_at(m_press_x + offset_x, m_press_y + offset_y, row, col);
+
+    if (was_legal_dest) {
+        // Complete click-to-move if released on the same legal destination square.
+        if (on_board && row == from_row && col == from_col) {
+            play_selected_to(from_row, from_col, true);
+        }
+        queue_draw();
+        return;
+    }
+
+    if (!was_dragging) {
+        // Click without drag: pressing an already-selected piece toggles selection off; pressing
+        // a fresh piece already selected it on mousedown, so leave it selected.
+        if (was_already_selected && from_row >= 0 && from_col >= 0) {
+            clear_selection();
+        }
+        queue_draw();
+        return;
+    }
+
+    if (!on_board) {
         // Dropped off the board: the piece goes back and the selection ends.
         clear_selection();
     } else if (row == from_row && col == from_col) {
@@ -1249,10 +1303,109 @@ void ChessboardWidget::on_drag_end(double offset_x, double offset_y) {
 void ChessboardWidget::on_drag_cancel(Gdk::EventSequence* /*sequence*/) {
     m_lifted = false;
     m_dragging = false;
+    m_press_was_already_selected = false;
+    m_press_was_legal_dest = false;
     m_hover_row = -1;
     m_hover_col = -1;
     m_press_row = -1;
     m_press_col = -1;
+    queue_draw();
+}
+
+void ChessboardWidget::on_right_drag_begin(double x, double y) {
+    m_right_dragging = false;
+    m_right_from_row = -1;
+    m_right_from_col = -1;
+    m_right_to_row = -1;
+    m_right_to_col = -1;
+    if (!m_board_surface) return;
+
+    int row = -1;
+    int col = -1;
+    if (!square_at(x, y, row, col)) return;
+
+    m_right_press_x = x;
+    m_right_press_y = y;
+    m_right_from_row = row;
+    m_right_from_col = col;
+    m_right_to_row = row;
+    m_right_to_col = col;
+    m_right_dragging = true;
+
+    m_right_color = "#F59E0B"; // warm amber/orange by default
+    if (m_right_drag_gesture) {
+        const auto mods = m_right_drag_gesture->get_current_event_state();
+        if ((mods & Gdk::ModifierType::SHIFT_MASK) != Gdk::ModifierType::NO_MODIFIER_MASK) {
+            m_right_color = "#D93025"; // red
+        } else if ((mods & Gdk::ModifierType::CONTROL_MASK) != Gdk::ModifierType::NO_MODIFIER_MASK) {
+            m_right_color = "#2E9E5B"; // green
+        } else if ((mods & Gdk::ModifierType::ALT_MASK) != Gdk::ModifierType::NO_MODIFIER_MASK) {
+            m_right_color = "#1A73E8"; // blue
+        }
+    }
+}
+
+void ChessboardWidget::on_right_drag_update(double offset_x, double offset_y) {
+    if (!m_right_dragging) return;
+    int row = -1;
+    int col = -1;
+    if (!square_at(m_right_press_x + offset_x, m_right_press_y + offset_y, row, col)) {
+        row = -1;
+        col = -1;
+    }
+    if (row == m_right_to_row && col == m_right_to_col) return;
+    m_right_to_row = row;
+    m_right_to_col = col;
+    m_user_arrows_dirty = true;
+    queue_draw();
+}
+
+void ChessboardWidget::on_right_drag_end(double offset_x, double offset_y) {
+    if (!m_right_dragging) return;
+    const int from_row = m_right_from_row;
+    const int from_col = m_right_from_col;
+    const std::string color = m_right_color;
+
+    int to_row = -1;
+    int to_col = -1;
+    const bool on_board =
+        square_at(m_right_press_x + offset_x, m_right_press_y + offset_y, to_row, to_col);
+
+    m_right_dragging = false;
+    m_right_from_row = -1;
+    m_right_from_col = -1;
+    m_right_to_row = -1;
+    m_right_to_col = -1;
+
+    if (on_board && from_row >= 0 && from_col >= 0) {
+        auto it = std::find_if(m_user_arrows.begin(), m_user_arrows.end(),
+                               [&](const UserArrow& a) {
+                                   return a.from_row == from_row && a.from_col == from_col &&
+                                          a.to_row == to_row && a.to_col == to_col;
+                               });
+        if (it != m_user_arrows.end()) {
+            if (it->color == color) {
+                m_user_arrows.erase(it);
+            } else {
+                it->color = color;
+            }
+        } else {
+            m_user_arrows.push_back({from_row, from_col, to_row, to_col, color});
+        }
+    }
+
+    m_user_arrows_dirty = true;
+    queue_draw();
+}
+
+void ChessboardWidget::on_right_drag_cancel(Gdk::EventSequence* /*sequence*/) {
+    if (!m_right_dragging) return;
+    m_right_dragging = false;
+    m_right_from_row = -1;
+    m_right_from_col = -1;
+    m_right_to_row = -1;
+    m_right_to_col = -1;
+    m_user_arrows_dirty = true;
     queue_draw();
 }
 
@@ -1560,6 +1713,92 @@ void ChessboardWidget::ensure_arrows_texture(double board_w, double board_h,
     m_arrows_texture = surface_to_texture(surf, false);
 }
 
+void ChessboardWidget::ensure_user_arrows_texture(double board_w, double board_h,
+                                                  int board_dev_w, int board_dev_h) {
+    if (!m_user_arrows_dirty) return;
+    m_user_arrows_dirty = false;
+
+    const bool has_preview = m_right_dragging && m_right_from_row >= 0 && m_right_from_col >= 0 &&
+                             m_right_to_row >= 0 && m_right_to_col >= 0 &&
+                             (m_right_to_row != m_right_from_row || m_right_to_col != m_right_from_col);
+    if (m_user_arrows.empty() && !has_preview) {
+        m_user_arrows_texture.reset();
+        return;
+    }
+
+    auto surf = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, board_dev_w, board_dev_h);
+    auto cr = Cairo::Context::create(surf);
+    cr->scale(static_cast<double>(board_dev_w) / board_w,
+              static_cast<double>(board_dev_h) / board_h);
+
+    const double sq_w = board_w / 8.0;
+    const double sq_h = board_h / 8.0;
+
+    auto draw_shape = [&](const UserArrow& arrow, double alpha) {
+        if (arrow.from_row < 0 || arrow.from_row >= 8 || arrow.from_col < 0 || arrow.from_col >= 8 ||
+            arrow.to_row < 0 || arrow.to_row >= 8 || arrow.to_col < 0 || arrow.to_col >= 8) {
+            return;
+        }
+        const Gdk::RGBA colour = rgba_from_hex(arrow.color, Gdk::RGBA("#F59E0B"));
+        auto [fvr, fvc] = visual_to_logical(arrow.from_row, arrow.from_col);
+        auto [tvr, tvc] = visual_to_logical(arrow.to_row, arrow.to_col);
+        const double x0 = (fvc + 0.5) * sq_w;
+        const double y0 = (fvr + 0.5) * sq_h;
+
+        cr->save();
+        cr->set_source_rgba(colour.get_red(), colour.get_green(), colour.get_blue(), alpha);
+
+        if (arrow.from_row == arrow.to_row && arrow.from_col == arrow.to_col) {
+            cr->set_line_width(sq_w * 0.08);
+            cr->arc(x0, y0, sq_w * 0.43, 0.0, 2.0 * M_PI);
+            cr->stroke();
+            cr->restore();
+            return;
+        }
+
+        const double x1 = (tvc + 0.5) * sq_w;
+        const double y1 = (tvr + 0.5) * sq_h;
+        const double len = std::hypot(x1 - x0, y1 - y0);
+        if (len <= 0.0) {
+            cr->restore();
+            return;
+        }
+        const double ux = (x1 - x0) / len;
+        const double uy = (y1 - y0) / len;
+
+        const double shaft_w = sq_w * 0.14;
+        const double head_len = sq_w * 0.35;
+        const double half_w = sq_w * 0.22;
+        const double tip_x = x1 - ux * sq_w * 0.22;
+        const double tip_y = y1 - uy * sq_w * 0.22;
+        const double base_x = tip_x - ux * head_len;
+        const double base_y = tip_y - uy * head_len;
+
+        cr->set_line_cap(Cairo::Context::LineCap::ROUND);
+        cr->set_line_width(shaft_w);
+        cr->move_to(x0, y0);
+        cr->line_to(base_x, base_y);
+        cr->stroke();
+
+        cr->move_to(tip_x, tip_y);
+        cr->line_to(base_x - uy * half_w, base_y + ux * half_w);
+        cr->line_to(base_x + uy * half_w, base_y - ux * half_w);
+        cr->close_path();
+        cr->fill();
+        cr->restore();
+    };
+
+    for (const auto& arrow : m_user_arrows) {
+        draw_shape(arrow, 0.80);
+    }
+    if (has_preview) {
+        draw_shape({m_right_from_row, m_right_from_col, m_right_to_row, m_right_to_col, m_right_color},
+                   0.55);
+    }
+
+    m_user_arrows_texture = surface_to_texture(surf, false);
+}
+
 void ChessboardWidget::ensure_annotation_texture(double sq_w, double sq_h, double tex_scale) {
     if (!m_annotation_dirty) return;
     m_annotation_dirty = false;
@@ -1690,6 +1929,7 @@ void ChessboardWidget::ensure_size_caches(double board_w, double board_h, double
         m_coords_dirty = true;
         m_strips_dirty = true;
         m_arrows_dirty = true;
+        m_user_arrows_dirty = true;
         m_annotation_dirty = true;
         m_eval_label_dirty = true;
     } else if (m_pieces_dirty) {
@@ -1717,6 +1957,7 @@ void ChessboardWidget::ensure_size_caches(double board_w, double board_h, double
     if (m_coords_dirty) rebuild_coord_textures(sq_w, sq_h, tex_scale);
     ensure_strip_textures(board_w, tex_scale);
     ensure_arrows_texture(board_w, board_h, board_dev_w, board_dev_h);
+    ensure_user_arrows_texture(board_w, board_h, board_dev_w, board_dev_h);
     ensure_annotation_texture(sq_w, sq_h, tex_scale);
     if (m_eval_bar_visible) ensure_eval_label_texture(tex_scale);
 }
@@ -1896,9 +2137,12 @@ void ChessboardWidget::snapshot_vfunc(const Glib::RefPtr<Gtk::Snapshot>& snapsho
         }
     }
 
-    // 8. Suggestion arrows (single cached texture when arrows are active)
+    // 8. Suggestion arrows and user thinking arrows (single cached texture per layer)
     if (m_arrows_texture) {
         append_texture_exact(snapshot, m_arrows_texture, bx, by, bw, bh);
+    }
+    if (m_user_arrows_texture) {
+        append_texture_exact(snapshot, m_user_arrows_texture, bx, by, bw, bh);
     }
 
     // 9. Move classification badge at the top-right corner of the destination square
