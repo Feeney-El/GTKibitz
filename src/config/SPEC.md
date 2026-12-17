@@ -45,6 +45,9 @@ engine before it is saved (`src/engines/engine_probe.{h,cpp}`).
   key is absent, which is also what an incomplete set falls back to. Only a plain directory name is
   accepted, so a hand-edited file cannot point the loader outside that folder. `set_piece_set()` saves
   it and emits `signal_piece_set_changed()`, which every open board listens to.
+- `arrow_order` is an optional boolean (default `false`) that numbers right-click thinking arrows
+  1, 2, 3… beside each arrow in the Play tab. `set_arrow_order()` saves it and emits
+  `signal_arrow_order_changed()`, which the Play board follows.
 
 ## Decisions
 

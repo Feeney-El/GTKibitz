@@ -157,6 +157,7 @@ bool AppConfig::load() {
     m_error.clear();
     m_writable = true;
     m_piece_set = kDefaultPieceSet;
+    m_arrow_order = false;
 
     if (!fs::exists(m_path)) {
         return save();
@@ -204,6 +205,10 @@ bool AppConfig::load() {
             const std::string set = root["piece_set"].get<std::string>();
             if (is_plain_directory_name(set)) m_piece_set = set;
         }
+        if (root.contains("arrow_order")) {
+            const bool enabled = root["arrow_order"].is_boolean() ? root["arrow_order"].get<bool>() : false;
+            m_arrow_order = enabled;
+        }
     } catch (const std::exception& e) {
         m_error = std::string("config.json could not be read (") + e.what() + "). It will not be overwritten.";
         m_engines.clear();
@@ -230,7 +235,8 @@ bool AppConfig::save() {
         for (const auto& [key, value] : entry.options) item["options"][key] = value;
         engines.push_back(item);
     }
-    const json root = {{"version", kConfigVersion}, {"piece_set", m_piece_set}, {"engines", engines}};
+    const json root = {{"version", kConfigVersion}, {"piece_set", m_piece_set},
+                       {"arrow_order", m_arrow_order}, {"engines", engines}};
 
     // Written to a temporary file and renamed, so a crash cannot leave a half-written config.
     // On Windows rename() refuses to replace an existing file, so remove the old one first.
@@ -333,5 +339,17 @@ bool AppConfig::set_piece_set(const std::string& name) {
         return false;
     }
     m_piece_set_changed();
+    return true;
+}
+
+bool AppConfig::set_arrow_order(bool enabled) {
+    if (enabled == m_arrow_order) return true;
+    const bool previous = m_arrow_order;
+    m_arrow_order = enabled;
+    if (!save()) {
+        m_arrow_order = previous;
+        return false;
+    }
+    m_arrow_order_changed();
     return true;
 }

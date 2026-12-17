@@ -699,6 +699,14 @@ void ChessboardWidget::clear_user_arrows() {
     queue_draw();
 }
 
+void ChessboardWidget::set_arrow_order(bool enabled) {
+    if (m_arrow_order == enabled) return;
+    m_arrow_order = enabled;
+    m_user_arrows_dirty = true;
+    m_user_arrows_texture.reset();
+    queue_draw();
+}
+
 void ChessboardWidget::clear_evaluation() {
     if (m_eval_tick_id != 0) {
         remove_tick_callback(m_eval_tick_id);
@@ -1788,8 +1796,52 @@ void ChessboardWidget::ensure_user_arrows_texture(double board_w, double board_h
         cr->restore();
     };
 
+    auto draw_number = [&](const std::string& text, const Gdk::RGBA& colour,
+                           double x0, double y0, double x1, double y1) {
+        const double len = std::hypot(x1 - x0, y1 - y0);
+        if (len <= 0.0) return;
+        const double ux = (x1 - x0) / len;
+        const double uy = (y1 - y0) / len;
+        const double radius = sq_w * 0.16;
+        // Beside the arrow, slightly behind its midpoint.
+        double cx = x0 + ux * len * 0.45 - uy * sq_w * 0.30;
+        double cy = y0 + uy * len * 0.45 + ux * sq_w * 0.30;
+        cx = std::clamp(cx, radius * 0.5, board_w - radius * 0.5);
+        cy = std::clamp(cy, radius * 0.5, board_h - radius * 0.5);
+
+        cr->save();
+        cr->set_source_rgba(colour.get_red(), colour.get_green(), colour.get_blue(), 0.95);
+        cr->arc(cx, cy, radius, 0.0, 2.0 * M_PI);
+        cr->fill();
+
+        cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL,
+                             Cairo::ToyFontFace::Weight::BOLD);
+        cr->set_font_size(sq_w * 0.22);
+        cr->set_source_rgba(1.0, 1.0, 1.0, 1.0);
+        Cairo::TextExtents ext{};
+        cr->get_text_extents(text, ext);
+        cr->move_to(cx - ext.x_bearing - ext.width / 2.0,
+                    cy - ext.y_bearing - ext.height / 2.0);
+        cr->show_text(text);
+        cr->restore();
+    };
+
+    int arrow_number = 0;
     for (const auto& arrow : m_user_arrows) {
         draw_shape(arrow, 0.80);
+        if (!m_arrow_order) continue;
+        if (arrow.from_row == arrow.to_row && arrow.from_col == arrow.to_col) continue;
+        ++arrow_number;
+        if (arrow.from_row < 0 || arrow.from_row >= 8 || arrow.from_col < 0 || arrow.from_col >= 8 ||
+            arrow.to_row < 0 || arrow.to_row >= 8 || arrow.to_col < 0 || arrow.to_col >= 8) {
+            continue;
+        }
+        auto [fvr, fvc] = visual_to_logical(arrow.from_row, arrow.from_col);
+        auto [tvr, tvc] = visual_to_logical(arrow.to_row, arrow.to_col);
+        const Gdk::RGBA colour = rgba_from_hex(arrow.color, Gdk::RGBA("#F59E0B"));
+        draw_number(std::to_string(arrow_number), colour,
+                    (fvc + 0.5) * sq_w, (fvr + 0.5) * sq_h,
+                    (tvc + 0.5) * sq_w, (tvr + 0.5) * sq_h);
     }
     if (has_preview) {
         draw_shape({m_right_from_row, m_right_from_col, m_right_to_row, m_right_to_col, m_right_color},

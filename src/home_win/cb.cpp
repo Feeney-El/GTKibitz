@@ -412,6 +412,10 @@ ChessboardTab::ChessboardTab()
         }
     });
     AppConfig::instance().signal_engines_changed().connect(sigc::mem_fun(*this, &ChessboardTab::refresh_engine_choices));
+    m_board.set_arrow_order(AppConfig::instance().arrow_order());
+    AppConfig::instance().signal_arrow_order_changed().connect([this]() {
+        m_board.set_arrow_order(AppConfig::instance().arrow_order());
+    });
     refresh_engine_choices();
     sync_player_types();
     update_control_states();

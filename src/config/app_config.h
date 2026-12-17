@@ -73,6 +73,12 @@ public:
     // Emitted after a different piece set is saved.
     sigc::signal<void()> signal_piece_set_changed() { return m_piece_set_changed; }
 
+    // Number right-click arrows 1, 2, 3… beside the arrow in Play. Off until the user turns it
+    // on in Setup > Appearance.
+    bool arrow_order() const { return m_arrow_order; }
+    bool set_arrow_order(bool enabled);
+    sigc::signal<void()> signal_arrow_order_changed() { return m_arrow_order_changed; }
+
     // Emitted after the engine list changes.
     sigc::signal<void()> signal_engines_changed() { return m_engines_changed; }
     // Emitted after an engine's arrow colour is saved, so open cards can update their swatch.
@@ -90,7 +96,9 @@ private:
     std::string m_error;
     bool m_writable = true;
     std::string m_piece_set = "fresca";
+    bool m_arrow_order = false;
     sigc::signal<void()> m_engines_changed;
     sigc::signal<void()> m_engine_colors_changed;
     sigc::signal<void()> m_piece_set_changed;
+    sigc::signal<void()> m_arrow_order_changed;
 };

@@ -91,6 +91,9 @@ public:
     void clear_arrow();
     // Clears any user-drawn right-click thinking arrows and square highlights.
     void clear_user_arrows();
+    // Numbers the right-click thinking arrows 1, 2, 3… beside each arrow. Off by default;
+    // the Play tab follows the Setup > Appearance "Arrow order" setting.
+    void set_arrow_order(bool enabled);
 
     // The position the captured-piece rows count from: every piece a side has lost since then is
     // shown beside the board. The default is the standard starting position, which is what the Play
@@ -261,6 +264,7 @@ private:
     };
     Glib::RefPtr<Gtk::GestureDrag> m_right_drag_gesture;
     std::vector<UserArrow> m_user_arrows;
+    bool m_arrow_order = false;
     bool m_right_dragging = false;
     double m_right_press_x = 0.0;
     double m_right_press_y = 0.0;

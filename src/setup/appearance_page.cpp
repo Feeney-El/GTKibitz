@@ -107,6 +107,19 @@ AppearancePage::AppearancePage() : Gtk::Box(Gtk::Orientation::VERTICAL, 10) {
     m_pieces_body.append(m_choices);
     append(m_pieces_frame);
 
+    m_arrow_order_check.set_label("Arrow order");
+    m_arrow_order_check.set_tooltip_text(
+        "Number right-click thinking arrows 1, 2, 3… beside each arrow in the Play tab");
+    m_arrow_order_check.set_active(AppConfig::instance().arrow_order());
+    m_arrow_order_check.signal_toggled().connect(
+        sigc::mem_fun(*this, &AppearancePage::on_arrow_order_toggled));
+    append(m_arrow_order_check);
+
+    m_arrow_order_hint.set_text("Shows 1, 2, 3… beside right-click arrows in Play, in the order drawn.");
+    m_arrow_order_hint.set_xalign(0.0);
+    m_arrow_order_hint.add_css_class("dim-label");
+    append(m_arrow_order_hint);
+
     m_status.set_xalign(0.0);
     m_status.set_wrap(true);
     append(m_status);
@@ -140,6 +153,18 @@ void AppearancePage::on_set_toggled(const std::string& id, bool active) {
         return;
     }
     set_status("Pieces: " + display_name(id) + ".", true);
+}
+
+void AppearancePage::on_arrow_order_toggled() {
+    const bool enabled = m_arrow_order_check.get_active();
+    if (!AppConfig::instance().set_arrow_order(enabled)) {
+        m_arrow_order_check.set_active(AppConfig::instance().arrow_order());
+        set_status("Could not save the arrow order setting — check that " +
+                       AppConfig::instance().path() + " is writable.",
+                   false);
+        return;
+    }
+    set_status(enabled ? "Arrow order: on." : "Arrow order: off.", true);
 }
 
 void AppearancePage::set_status(const std::string& message, bool ok) {

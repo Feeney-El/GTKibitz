@@ -21,6 +21,7 @@ private:
     std::vector<PieceSet> discover_piece_sets() const;
     // Writes the choice through AppConfig, which saves it and tells the boards.
     void on_set_toggled(const std::string& id, bool active);
+    void on_arrow_order_toggled();
     void set_status(const std::string& markup, bool ok);
 
     Gtk::Label m_title;
@@ -28,5 +29,7 @@ private:
     Gtk::Box m_pieces_body{Gtk::Orientation::VERTICAL, 8};
     Gtk::Label m_pieces_hint;
     Gtk::Box m_choices{Gtk::Orientation::VERTICAL, 4};
+    Gtk::CheckButton m_arrow_order_check;
+    Gtk::Label m_arrow_order_hint;
     Gtk::Label m_status;
 };

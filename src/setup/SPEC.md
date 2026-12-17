@@ -44,6 +44,9 @@ the left and the chosen section on the right. Engines is the first section, Appe
   `signal_piece_set_changed()`.
 - **The current set is marked before the buttons are connected**, so merely opening the page reports
   nothing and writes nothing.
+- **Arrow order** is a check button directly under the Pieces frame (off by default). It saves
+  `arrow_order` through `AppConfig::set_arrow_order()` and tells the Play board to number its
+  right-click arrows 1, 2, 3… beside each arrow.
 
 ## Decisions
 
