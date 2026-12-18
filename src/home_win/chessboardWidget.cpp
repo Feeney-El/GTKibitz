@@ -493,10 +493,16 @@ void ChessboardWidget::update_captured_pieces() {
     }
 }
 
+void ChessboardWidget::set_last_move(const std::string& uci_move) {
+    if (m_explicit_last_move == uci_move) return;
+    m_explicit_last_move = uci_move;
+    update_last_move_squares();
+    queue_draw();
+}
+
 void ChessboardWidget::update_last_move_squares() {
     m_last_move_squares.clear();
-    if (m_uci_move_list.empty()) return;
-    const std::string& last = m_uci_move_list.back();
+    const std::string& last = !m_uci_move_list.empty() ? m_uci_move_list.back() : m_explicit_last_move;
     if (last.length() < 4) return;
 
     auto [fr, fc] = algebraic_to_logical(last.substr(0, 2));
@@ -591,6 +597,7 @@ bool ChessboardWidget::set_fen(const std::string& fen, bool keep_evaluation, boo
     clear_user_arrows();
     // A new position has no last move: drop the previous one's highlight.
     m_uci_move_list.clear();
+    m_explicit_last_move.clear();
     update_last_move_squares();
     if (!m_arrows.empty()) m_arrows_dirty = true;
     if (!keep_evaluation) clear_evaluation();
@@ -797,6 +804,7 @@ bool ChessboardWidget::play_move(const std::string& uci_move, bool animate) {
 
         m_fen = std::string(next_fen_buffer.data());
         m_uci_move_list.push_back(uci_move);
+        m_explicit_last_move.clear();
         // The evaluation is kept: the bar glides from the last score to the next one when it arrives.
 
         update_board_from_fen();
@@ -865,6 +873,7 @@ bool ChessboardWidget::undo_move() {
 
     cancel_animation();
     m_uci_move_list = std::move(remaining);
+    m_explicit_last_move.clear();
     m_fen = std::move(fen);
     update_board_from_fen();
     update_last_move_squares();

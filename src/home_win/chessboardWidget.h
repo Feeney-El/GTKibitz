@@ -63,6 +63,11 @@ public:
     // Removes the last move from this board's history and rebuilds the position from m_start_fen.
     // Returns false when there is no move to undo.
     bool undo_move();
+    // Highlights `uci_move` (from/to squares, plus the rook's squares for a castle) without adding
+    // it to this board's move history or changing position_command(). Analyze uses this after
+    // set_fen(), which clears the history and therefore the automatic last-move highlight. An
+    // empty string clears the highlight.
+    void set_last_move(const std::string& uci_move);
     void flip_board();
     bool is_flipped() const { return m_is_flipped; }
     void clear_selection();
@@ -231,6 +236,8 @@ private:
     std::vector<std::string> m_valid_destinations;
     std::vector<LegalTarget> m_legal_targets;
     std::vector<std::string> m_uci_move_list;
+    // Last move highlighted on demand when the history is empty (Analyze stepping through a game).
+    std::string m_explicit_last_move;
     std::vector<std::pair<int, int>> m_last_move_squares;
 
     // Drag state: the square a drag started from, the pointer, and whether the piece is moving.

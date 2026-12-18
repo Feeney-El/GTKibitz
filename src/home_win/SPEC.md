@@ -95,6 +95,12 @@ both paths at once.
   rook's two squares when the move was a castle. Castling is re-detected here with the same helper,
   passing the piece now on the destination square: a finished castle leaves the king there, and no
   other move can (promotion never yields a king), so no extra per-move state is needed.
+- **A caller can highlight a move without adding it to the history.** `set_last_move(uci)` lights the
+  same squares as `play_move()` would, but leaves `m_uci_move_list` and `position_command()` alone;
+  an empty string clears it. Analyze needs this because it sets every position with `set_fen()`, which
+  clears the history, and then names the selected tree node's move so the board keeps the last-move
+  green while stepping through a game. `play_move()`, `undo_move()` and `set_fen()` clear that
+  explicit highlight so history-driven highlighting always wins.
 - **Animation is cancellable and never outlives its position.** `set_fen()` and a `play_move()` that
   interrupts an in-flight animation both disconnect the timer, clear the animated and fading piece
   lists, and snap to the final state; the destructor disconnects as well.

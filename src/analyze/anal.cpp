@@ -1082,6 +1082,7 @@ void AnalyzeTab::on_reset_clicked() {
     m_pgn_status.set_text({});
 
     m_board_analyze.set_fen(kStartFen);
+    m_board_analyze.set_last_move({});
     m_board_analyze.set_material_baseline(kStartFen);
     m_ply = 0;
     m_tree.reset(m_board_analyze.get_fen());
@@ -1103,6 +1104,7 @@ void AnalyzeTab::on_load_fen() {
     if (m_board_analyze.set_fen(fen)) {
         // The captured rows count from here, not from a standard game: a pasted mid-game position
         // starts with empty rows and fills them as the line below it is played or stepped through.
+        m_board_analyze.set_last_move({});
         m_board_analyze.set_material_baseline(fen);
         show_fen_status("Position loaded.", true);
         m_ply = 0;
@@ -1138,6 +1140,8 @@ void AnalyzeTab::on_load_pgn() {
     m_current = MoveTree::main_line_end(m_tree.root());
     m_ply = m_current->ply;
     m_board_analyze.set_fen(m_current->fen);
+    // A loaded game starts at its last move rather than the root position, so that move stays lit.
+    m_board_analyze.set_last_move(m_current->parent ? m_current->uci : std::string{});
     // A game with a [FEN] header starts somewhere other than the standard position, so the baseline
     // is the tree's root, not the start position the last game used.
     m_board_analyze.set_material_baseline(m_tree.root_fen());
@@ -1271,6 +1275,9 @@ void AnalyzeTab::on_move_selected(MoveNode* node) {
     // The board glides too: it pairs the pieces of the two positions, so stepping through the list
     // (or jumping to a plotted ply) slides the piece that moved instead of snapping the position.
     m_board_analyze.set_fen(node->fen, true, true);
+    // set_fen() clears the move history, so name the move that reached this position for the
+    // widget's last-move green; the root has no move and keeps the board unmarked.
+    m_board_analyze.set_last_move(node->parent ? node->uci : std::string{});
     update_move_list();
     request_evaluation_all();
 }
