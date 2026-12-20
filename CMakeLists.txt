@@ -99,6 +99,22 @@ add_executable(GtkmmApp
     src/home_win/chess_logic_rs.h
 )
 
+option(WIN32_GUI_SUBSYSTEM "Hide the Windows console window when launching the app" OFF)
+
+if(WIN32)
+    enable_language(RC)
+    set(APP_ICON_FILE "${CMAKE_CURRENT_SOURCE_DIR}/static/logo/logo.ico")
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/app_icon.rc.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc"
+        @ONLY
+    )
+    target_sources(GtkmmApp PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/app_icon.rc")
+    if(WIN32_GUI_SUBSYSTEM)
+        set_target_properties(GtkmmApp PROPERTIES WIN32_EXECUTABLE TRUE)
+    endif()
+endif()
+
 
 # ============================================================
 # Build dependencies
@@ -140,6 +156,8 @@ if(WIN32)
         ws2_32
         ntdll
         userenv
+        bcrypt
+        advapi32
         winmm
         mfplat
         mfreadwrite

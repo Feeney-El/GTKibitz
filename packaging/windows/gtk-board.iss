@@ -5,7 +5,15 @@
 ; The payload is built first by package.sh into dist\GTKBoard.
 
 #define MyAppName "GTK Board"
-#define MyAppVersion "0.1.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "0.1.0"
+#endif
+#ifndef MyAppNumericVersion
+  #define MyAppNumericVersion "0.1.0.0"
+#endif
+#ifndef MyCompression
+  #define MyCompression "lzma2/max"
+#endif
 #define MyAppPublisher "GTK Board"
 #define MyAppExeName "gtk-board.exe"
 #define BundleDir "..\..\dist\GTKBoard"
@@ -15,7 +23,7 @@ AppId={{03C2F7D4-5520-4808-88BB-C3F87F68940A}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-VersionInfoVersion=0.1.0.0
+VersionInfoVersion={#MyAppNumericVersion}
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersion}
 DefaultDirName={localappdata}\Programs\GTK Board
@@ -29,7 +37,7 @@ OutputDir=..\..\dist
 OutputBaseFilename=GTKBoard-{#MyAppVersion}-Setup
 SetupIconFile=..\..\static\logo\logo.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
-Compression=lzma2/max
+Compression={#MyCompression}
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
@@ -44,7 +52,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 ; Keep an existing engine list on upgrade/reinstall.
 Source: "{#BundleDir}\config.json"; DestDir: "{app}"; Flags: onlyifdoesntexist
-Source: "{#BundleDir}\*"; DestDir: "{app}"; Excludes: "config.json"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#BundleDir}\*"; DestDir: "{app}"; Excludes: "\config.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"

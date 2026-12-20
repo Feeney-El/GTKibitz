@@ -1,0 +1,81 @@
+name: Debug Windows Installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      hide_console:
+        description: "Hide the Windows console window (WIN32_GUI_SUBSYSTEM=ON)"
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gtkmm-4.0
+            mingw-w64-ucrt-x86_64-librsvg
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+            mingw-w64-ucrt-x86_64-rust
+
+      - name: Configure and build
+        shell: msys2 {0}
+        env:
+          HIDE_CONSOLE: ${{ inputs.hide_console }}
+        run: |
+          set -euo pipefail
+          which cargo rustc g++ cmake ninja pkg-config
+          rustc --version
+          GUI_FLAG="OFF"
+          if [ "${HIDE_CONSOLE}" = "true" ]; then
+            GUI_FLAG="ON"
+          fi
+          cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DWIN32_GUI_SUBSYSTEM="${GUI_FLAG}"
+          cmake --build build-release -j "$(nproc)"
+
+      - name: Bundle runtime payload
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          MSYS2_PREFIX=/ucrt64 BUILD_DIR="$PWD/build-release" bash packaging/windows/package.sh
+          ls -la dist/GTKBoard
+
+      - name: Build Windows installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $cmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
+          $iscc = if ($cmd) { $cmd.Source } else { $null }
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not $iscc) {
+            choco install innosetup -y
+            $cmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
+            $iscc = if ($cmd) { $cmd.Source } else { "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          }
+          $shortSha = "${{ github.sha }}".Substring(0, 7)
+          & $iscc "/DMyAppVersion=0.1.0-debug-$shortSha" "/DMyCompression=lzma2/fast" packaging/windows/gtk-board.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem dist\*.exe
+
+      - name: Upload debug installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gtk-board-windows-debug-${{ github.run_number }}
+          path: dist/GTKBoard-*-Setup.exe
+          if-no-files-found: error
+          retention-days: 7

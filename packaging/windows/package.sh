@@ -9,8 +9,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build-release}"
 OUT="$ROOT/dist/GTKBoard"
-PREFIX="${MSYS2_PREFIX:-/c/msys64/ucrt64}"
-EXE="$BUILD_DIR/my_gtk_app.exe"
+PREFIX="${MSYS2_PREFIX:-${MSYSTEM_PREFIX:-/c/msys64/ucrt64}}"
+PREFIX="${PREFIX%/}"
+EXE="$BUILD_DIR/GtkmmApp.exe"
 
 if [ ! -f "$EXE" ]; then
     printf 'error: %s not found — build it first:\n  cmake --build %s\n' "$EXE" "$BUILD_DIR" >&2
@@ -47,7 +48,7 @@ resolve_dep() {
 
 collect_deps() {
     ldd "$1" 2>/dev/null | awk '/=>/ {print $3}' |
-        grep -E '^/(c/msys64/ucrt64|ucrt64|mingw64)/' | sort -u
+        { grep -E "^(${PREFIX}|/ucrt64|/mingw64|/c/msys64/ucrt64)/" || true; } | sort -u
 }
 
 copy_dep() {
@@ -98,6 +99,11 @@ for pkg in gtk4 gtkmm-4.0 glib2 glibmm-2.68 gdk-pixbuf2 cairo cairomm-1.16 pango
         cp -r "$PREFIX/share/licenses/$pkg" "$OUT/licenses/"
     fi
 done
+
+if ! compgen -G "$OUT/libgtk-4-*.dll" >/dev/null; then
+    printf 'error: no GTK4 DLLs copied into %s (check MSYS2_PREFIX=%s)\n' "$OUT" "$PREFIX" >&2
+    exit 1
+fi
 
 printf 'bundle: %s\n' "$OUT"
 du -sh "$OUT"

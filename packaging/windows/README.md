@@ -5,14 +5,16 @@ Two steps: build the relocatable folder, then compile it into a setup program.
 ## 1. Build the payload
 
 ```bash
-cmake -S . -B build-release -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build-release -j 8
 packaging/windows/package.sh
 ```
 
+Pass `-DWIN32_GUI_SUBSYSTEM=ON` to the configure step to hide the Windows console window for release builds.
+
 `package.sh` writes `dist/GTKBoard/`:
 
-- `gtk-board.exe` (renamed from `my_gtk_app.exe`) and `static/`
+- `gtk-board.exe` (renamed from `GtkmmApp.exe`) and `static/`
 - the MSYS2 UCRT64 DLL closure of the exe
 - `lib/gdk-pixbuf-2.0/2.10.0/` loaders plus the closure of the SVG loader (`librsvg` is loaded
   by name, so it is not in the exe's ldd output)
