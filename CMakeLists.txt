@@ -155,6 +155,7 @@ if(WIN32)
     target_link_libraries(GtkmmApp PRIVATE
         ws2_32
         ntdll
+        synchronization
         userenv
         bcrypt
         advapi32
