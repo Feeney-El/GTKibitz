@@ -78,4 +78,4 @@ jobs:
           name: gtk-board-windows-debug-${{ github.run_number }}
           path: dist/GTKBoard-*-Setup.exe
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
