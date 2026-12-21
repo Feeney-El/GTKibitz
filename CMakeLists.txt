@@ -99,7 +99,7 @@ add_executable(GtkmmApp
     src/home_win/chess_logic_rs.h
 )
 
-option(WIN32_GUI_SUBSYSTEM "Hide the Windows console window when launching the app" OFF)
+option(WIN32_GUI_SUBSYSTEM "Hide the Windows console window when launching the app" ON)
 
 if(WIN32)
     enable_language(RC)

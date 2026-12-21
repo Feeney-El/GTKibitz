@@ -48,11 +48,19 @@ impl ChessEngine {
     pub fn create(path: &str) -> std::io::Result<Self> {
         ignore_sigpipe();
 
-        let mut child = Command::new(path)
-            .stdin(Stdio::piped())
+        let mut cmd = Command::new(path);
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
+            .stderr(Stdio::null());
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd.spawn()?;
     
         let stdin = child
             .stdin
