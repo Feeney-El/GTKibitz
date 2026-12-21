@@ -1,8 +1,8 @@
-; Inno Setup script for GTK Board.
+; Inno Setup script for GTKibitz.
 ;
 ;   "C:\Users\<you>\AppData\Local\Programs\Inno Setup 6\ISCC.exe" packaging\windows\gtk-board.iss
 ;
-; The payload is built first by package.sh into dist\GTKBoard.
+; The payload is built first by package.sh into dist\GTKibitz.
 
 #define MyAppName "GTKibitz"
 #ifndef MyAppVersion
@@ -27,7 +27,7 @@ VersionInfoVersion={#MyAppNumericVersion}
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppNumericVersion}
 VersionInfoProductTextVersion={#MyAppVersion}
-DefaultDirName={localappdata}\Programs\GTK Board
+DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 ; Per-user install: config.json lives beside the exe and the app must be able to rewrite it.
@@ -51,9 +51,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-; Keep an existing engine list on upgrade/reinstall.
-Source: "{#BundleDir}\config.json"; DestDir: "{app}"; Flags: onlyifdoesntexist
-Source: "{#BundleDir}\*"; DestDir: "{app}"; Excludes: "\config.json"; Flags: ignoreversion recursesubdirs createallsubdirs
+; config.json is generated on first run by the app, so upgrades keep existing settings.
+Source: "{#BundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"

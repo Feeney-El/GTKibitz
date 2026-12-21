@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the relocatable folder that the Windows installer ships: dist/GTKBoard.
+# Builds the relocatable folder that the Windows installer ships: dist/GTKibitz.
 #
 # The GTK runtime is copied from MSYS2 UCRT64 next to the exe. That layout is what the
 # MSYS2 libraries expect: they derive their data prefix from the DLL's own location, so
@@ -8,7 +8,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build-release}"
-OUT="$ROOT/dist/GTKBoard"
+OUT="$ROOT/dist/GTKibitz"
 PREFIX="${MSYS2_PREFIX:-${MSYSTEM_PREFIX:-/c/msys64/ucrt64}}"
 PREFIX="${PREFIX%/}"
 EXE="$BUILD_DIR/GtkmmApp.exe"
@@ -27,10 +27,8 @@ fi
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-cp "$EXE" "$OUT/gtk-board.exe"
+cp "$EXE" "$OUT/GTKibitz.exe"
 cp -r "$BUILD_DIR/static" "$OUT/static"
-# Empty engine list: the first run should not point at the developer's engine paths.
-printf '{\n  "version": 1,\n  "engines": []\n}\n' > "$OUT/config.json"
 
 # ldd prints MSYS2 paths either as /c/msys64/ucrt64/bin/... or as /ucrt64/bin/...
 resolve_dep() {

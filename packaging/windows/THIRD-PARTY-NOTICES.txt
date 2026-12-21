@@ -1,6 +1,6 @@
-GTK Board — third-party notices
+GTKibitz — third-party notices
 
-GTK Board bundles third-party libraries from MSYS2 UCRT64.
+GTKibitz bundles third-party libraries from MSYS2 UCRT64.
 
 GTK, gtkmm, GLib, GLibmm, GDK-Pixbuf, Pango, Pangomm, Cairo, cairomm, librsvg,
 fontconfig, the Adwaita icon theme and related GNOME libraries are free software,

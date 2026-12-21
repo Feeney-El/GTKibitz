@@ -52,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           MSYS2_PREFIX=/ucrt64 BUILD_DIR="$PWD/build-release" bash packaging/windows/package.sh
-          ls -la dist/GTKBoard
+          ls -la dist/GTKibitz
 
       - name: Build Windows installer (Inno Setup)
         shell: pwsh
@@ -75,7 +75,7 @@ jobs:
       - name: Upload debug installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: gtk-board-windows-debug-${{ github.run_number }}
-          path: dist/GTKBoard-*-Setup.exe
+          name: GTKibitz-windows-debug-${{ github.run_number }}
+          path: dist/GTKibitz-*-Setup.exe
           if-no-files-found: error
           retention-days: 1
