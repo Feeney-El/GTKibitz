@@ -4,7 +4,7 @@
 ;
 ; The payload is built first by package.sh into dist\GTKBoard.
 
-#define MyAppName "GTK Board"
+#define MyAppName "GTKibitz"
 #ifndef MyAppVersion
   #define MyAppVersion "0.1.0"
 #endif
@@ -14,9 +14,9 @@
 #ifndef MyCompression
   #define MyCompression "lzma2/max"
 #endif
-#define MyAppPublisher "GTK Board"
-#define MyAppExeName "gtk-board.exe"
-#define BundleDir "..\..\dist\GTKBoard"
+#define MyAppPublisher "GTKibitz"
+#define MyAppExeName "GTKibitz.exe"
+#define BundleDir "..\..\dist\GTKibitz"
 
 [Setup]
 AppId={{03C2F7D4-5520-4808-88BB-C3F87F68940A}
@@ -35,7 +35,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\..\dist
-OutputBaseFilename=GTKBoard-{#MyAppVersion}-Setup
+OutputBaseFilename=GTKibitz-{#MyAppVersion}-Setup
 SetupIconFile=..\..\static\logo\logo.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression={#MyCompression}
