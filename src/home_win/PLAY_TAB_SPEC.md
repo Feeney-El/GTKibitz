@@ -124,12 +124,18 @@ Both colours use it, so their panels are identical by construction.
 
 
 
-- **The game ends when the side to move has no legal move.** The Play tab asks the logic library for the
-  legal moves after every move. If there are none, a move carrying `#` (the SAN from `san_from_fen_and_uci`)
-  is a checkmate for the side that moved; otherwise it is a stalemate. The board locks, the clocks stop, and
-  the engine is not asked for a move again. An engine that answers with a move the board rejects (such as
-  the null move `a1a1` that engines print when they have no move) is reported on the status line, not
-  retried.
+- **The game ends on checkmate, draw rules, or time-out.** After every move, the Play tab asks the
+  logic library (`game_state_from_history`) to evaluate the full move history from the start FEN for:
+  checkmate (`1-0` / `0-1`), stalemate, insufficient material, threefold repetition (FIDE position
+  identity: board, side to move, castling rights, and legal en passant square), and the fifty-move
+  rule (`1/2-1/2`). Checkmate takes precedence over draw rules (e.g. checkmate on the 50th move). On
+  time-out, if the opponent has insufficient material to mate (`has_insufficient_material_from_fen`),
+  the game is drawn (`1/2-1/2`); otherwise the opponent wins (`1-0` / `0-1`). When the game ends, the
+  board locks, the clocks stop, the engine is not asked for a move again, and `MoveTable` displays the
+  result (`1-0`, `0-1`, or `1/2-1/2`) and reason at the bottom of the move list (and appends the
+  result marker when copying PGN). Undoing a move or restarting clears the result. An engine that
+  answers with a move the board rejects (such as the null move `a1a1` that engines print when they
+  have no move) is reported on the status line, not retried.
 
 ## Known limitations
 

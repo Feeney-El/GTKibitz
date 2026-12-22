@@ -81,7 +81,7 @@ private:
     void update_clock_visibility();
     void update_clock_layout();
     void end_game_if_over();
-    void check_game_end(Side mover, const std::string& last_san);
+    void check_game_end();
     
     // Engine Callbacks & Worker
     void refresh_engine_choices();
@@ -124,7 +124,8 @@ private:
     // Stop so the remaining time can be read). Restart clears this again.
     bool m_clocks_shown = false;
     bool m_game_over_shown = false;
-    // Checkmate or stalemate: no legal move for the side to move. Nothing is played after it.
+    // Checkmate or draw (stalemate, threefold repetition, fifty-move rule, insufficient material).
+    // Nothing is played after it.
     bool m_game_finished = false;
     Gtk::Box m_board_column{Gtk::Orientation::VERTICAL, 4};
     Gtk::Label m_black_clock;

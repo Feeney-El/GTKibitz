@@ -51,6 +51,7 @@ public:
     // a game in Analyze. A new game or a pasted FEN loads instantly.
     bool set_fen(const std::string& fen, bool keep_evaluation = false, bool animate = false);
     std::string get_fen() const { return m_fen; }
+    const std::string& start_fen() const { return m_start_fen; }
 
     // UCI "position" command built from the start of this board's history: the FEN the
     // game/analysis began at, followed by every UCI move played since. Engines replay the

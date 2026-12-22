@@ -1,6 +1,7 @@
-use shakmaty::{Board, CastlingMode, Chess, Color, Position, Role, MoveList, EnPassantMode};
+use shakmaty::{Bitboard, Board, CastlingMode, Chess, Color, Position, Role, MoveList, EnPassantMode, Square};
 use shakmaty::san::SanPlus;
-use shakmaty::fen::{Fen, LossyFenError, LossyFenErrorKinds};
+use shakmaty::fen::{Fen, LossyFenError};
+use std::collections::HashMap;
 use std::os::raw::c_char;
 use std::ffi::{CStr, CString};
 use shakmaty::uci::{UciMove};
@@ -443,6 +444,144 @@ pub extern "C" fn uci_from_fen_and_san(
 
 
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct RepetitionKey {
+    board: Board,
+    turn: Color,
+    castling_rights: Bitboard,
+    ep_square: Option<Square>,
+}
+
+fn repetition_key(pos: &Chess) -> RepetitionKey {
+    RepetitionKey {
+        board: pos.board().clone(),
+        turn: pos.turn(),
+        castling_rights: pos.castles().castling_rights(),
+        ep_square: pos.ep_square(EnPassantMode::Legal),
+    }
+}
+
+/// Evaluates the game state after replaying space-separated UCI moves from `start_fen`.
+///
+/// Return values:
+/// - `0`: ongoing
+/// - `1`: checkmate, White wins (1-0)
+/// - `2`: checkmate, Black wins (0-1)
+/// - `3`: draw by stalemate (1/2-1/2)
+/// - `4`: draw by threefold repetition (1/2-1/2)
+/// - `5`: draw by fifty-move rule (1/2-1/2)
+/// - `6`: draw by insufficient material (1/2-1/2)
+/// - negative on invalid input or illegal move in history.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_state_from_history(
+    start_fen_ptr: *const c_char,
+    uci_moves_ptr: *const c_char,
+) -> i32 {
+    if start_fen_ptr.is_null() {
+        return -1;
+    }
+
+    let start_fen_str = unsafe {
+        match CStr::from_ptr(start_fen_ptr).to_str() {
+            Ok(s) => s,
+            Err(_) => return -2,
+        }
+    };
+
+    let uci_moves_str = if uci_moves_ptr.is_null() {
+        ""
+    } else {
+        unsafe {
+            match CStr::from_ptr(uci_moves_ptr).to_str() {
+                Ok(s) => s,
+                Err(_) => return -3,
+            }
+        }
+    };
+
+    let fen_in_rust: Fen = match start_fen_str.parse() {
+        Ok(fen) => fen,
+        Err(_) => return -4,
+    };
+
+    let mut pos: Chess = match fen_in_rust.into_position(CastlingMode::Standard) {
+        Ok(p) => p,
+        Err(_) => return -5,
+    };
+
+    let mut seen: HashMap<RepetitionKey, u32> = HashMap::new();
+    *seen.entry(repetition_key(&pos)).or_insert(0) += 1;
+
+    for token in uci_moves_str.split_whitespace() {
+        let uci_move: UciMove = match token.parse() {
+            Ok(m) => m,
+            Err(_) => return -6,
+        };
+        let resolved = match uci_move.to_move(&pos) {
+            Ok(m) => m,
+            Err(_) => return -7,
+        };
+        pos = match pos.play(resolved) {
+            Ok(next) => next,
+            Err(_) => return -8,
+        };
+        *seen.entry(repetition_key(&pos)).or_insert(0) += 1;
+    }
+
+    // Checkmate takes precedence over all draw conditions (including a 50th-move mate).
+    if pos.is_checkmate() {
+        return if pos.turn() == Color::Black { 1 } else { 2 };
+    }
+    if pos.is_stalemate() {
+        return 3;
+    }
+    if pos.is_insufficient_material() {
+        return 6;
+    }
+    if seen.get(&repetition_key(&pos)).copied().unwrap_or(0) >= 3 {
+        return 4;
+    }
+    if pos.halfmoves() >= 100 {
+        return 5;
+    }
+
+    0
+}
+
+/// Whether `side` (0 = White, 1 = Black) has insufficient material to checkmate in `fen`.
+/// Returns 1 if insufficient, 0 if sufficient, negative on invalid input.
+#[unsafe(no_mangle)]
+pub extern "C" fn has_insufficient_material_from_fen(fen_ptr: *const c_char, side: i32) -> i32 {
+    if fen_ptr.is_null() {
+        return -1;
+    }
+
+    let color = match side {
+        0 => Color::White,
+        1 => Color::Black,
+        _ => return -2,
+    };
+
+    let fen_str = unsafe {
+        match CStr::from_ptr(fen_ptr).to_str() {
+            Ok(s) => s,
+            Err(_) => return -3,
+        }
+    };
+
+    let fen_in_rust: Fen = match fen_str.parse() {
+        Ok(fen) => fen,
+        Err(_) => return -4,
+    };
+
+    let pos: Chess = match fen_in_rust.into_position(CastlingMode::Standard) {
+        Ok(p) => p,
+        Err(_) => return -5,
+    };
+
+    if pos.has_insufficient_material(color) { 1 } else { 0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -517,7 +656,89 @@ mod tests {
         let result_2 = generate_valid_move(fen.as_ptr(), out_buffer.as_mut_ptr(), buffer_size);
 
         println!("result_2 = {}", result_2);
-}
+    }
+
+    fn eval_history(start_fen: &str, moves: &str) -> i32 {
+        let fen = CString::new(start_fen).unwrap();
+        let mv = CString::new(moves).unwrap();
+        game_state_from_history(fen.as_ptr(), mv.as_ptr())
+    }
+
+    #[test]
+    fn test_game_state_checkmate_and_stalemate() {
+        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        // Ongoing
+        assert_eq!(eval_history(start, "e2e4 e7e5"), 0);
+        // Fool's mate -> Black wins (2)
+        assert_eq!(eval_history(start, "f2f3 e7e5 g2g4 d8h4"), 2);
+        // Scholar's mate -> White wins (1)
+        assert_eq!(eval_history(start, "e2e4 e7e5 d1h5 b8c6 f1c4 g8f6 h5f7"), 1);
+        // Stalemate -> 3
+        assert_eq!(eval_history("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1", ""), 3);
+    }
+
+    #[test]
+    fn test_game_state_threefold_repetition() {
+        let start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        // 2 occurrences of starting position: ongoing
+        assert_eq!(eval_history(start, "g1f3 g8f6 f3g1 f6g8"), 0);
+        // 3 occurrences of starting position: threefold draw (4)
+        assert_eq!(eval_history(start, "g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1 f6g8"), 4);
+
+        // Castling rights lost: first position after e4 e5 had KQkq, returning kings to e1/e8
+        // has no castling rights, so it takes one extra cycle to reach 3 identical positions.
+        assert_eq!(
+            eval_history(start, "e2e4 e7e5 e1e2 e8e7 e2e1 e7e8 e1e2 e8e7 e2e1 e7e8"),
+            0
+        );
+        assert_eq!(
+            eval_history(start, "e2e4 e7e5 e1e2 e8e7 e2e1 e7e8 e1e2 e8e7 e2e1 e7e8 e1e2 e8e7 e2e1 e7e8"),
+            4
+        );
+
+        // Legal en passant right distinguishes the first position after 2... d5 from later ones.
+        assert_eq!(
+            eval_history(start, "e2e4 a7a6 e4e5 d7d5 g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1 f6g8"),
+            0
+        );
+        assert_eq!(
+            eval_history(
+                start,
+                "e2e4 a7a6 e4e5 d7d5 g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1 f6g8"
+            ),
+            4
+        );
+    }
+
+    #[test]
+    fn test_game_state_fifty_move_rule_and_mate_precedence() {
+        // 99 half-moves -> ongoing, then quiet move -> 100 half-moves -> fifty-move draw (5).
+        let fen_99 = "4k3/8/8/8/8/8/R7/4K3 w - - 99 60";
+        assert_eq!(eval_history(fen_99, ""), 0);
+        assert_eq!(eval_history(fen_99, "a2a3"), 5);
+
+        // 99 half-moves, but the 100th half-move delivers checkmate -> White wins (1), not draw!
+        let fen_mate_on_100 = "7k/R7/6K1/8/8/8/8/8 w - - 99 60";
+        assert_eq!(eval_history(fen_mate_on_100, "a7a8"), 1);
+    }
+
+    #[test]
+    fn test_game_state_insufficient_material() {
+        // K vs K -> 6
+        assert_eq!(eval_history("4k3/8/8/8/8/8/8/4K3 w - - 0 1", ""), 6);
+        // K+N vs K -> 6
+        assert_eq!(eval_history("4k3/8/8/8/8/8/4N3/4K3 w - - 0 1", ""), 6);
+        // K+B vs K -> 6
+        assert_eq!(eval_history("4k3/8/8/8/8/8/4B3/4K3 w - - 0 1", ""), 6);
+        // K+B vs K+B same color (c1 dark, f8 dark? wait: c1=file2,rank0 even=dark; f8=file5,rank7 even=dark) -> 6
+        assert_eq!(eval_history("4kb2/8/8/8/8/8/8/2B1K3 w - - 0 1", ""), 6);
+        // K+B vs K+B opposite color (c1 dark, c8 light) -> ongoing (0)
+        assert_eq!(eval_history("2b1k3/8/8/8/8/8/8/2B1K3 w - - 0 1", ""), 0);
+        // K+Q vs K -> Black has insufficient material (1), White has sufficient (0)
+        let kq_vs_k = CString::new("4k3/8/8/8/8/8/Q7/4K3 w - - 0 1").unwrap();
+        assert_eq!(has_insufficient_material_from_fen(kq_vs_k.as_ptr(), 0), 0);
+        assert_eq!(has_insufficient_material_from_fen(kq_vs_k.as_ptr(), 1), 1);
+    }
 }
 
 

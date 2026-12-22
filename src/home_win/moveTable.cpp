@@ -105,6 +105,14 @@ void MoveTable::install_css() {
         ".move-table-san { padding: 0 4px; border-radius: 4px; color: @theme_text_color; }"
         // Current-move styling follows the theme's selected-state colors.
         ".move-table-current { background: @theme_selected_bg_color; color: @theme_selected_fg_color; font-weight: bold; }"
+        ".move-table-result {"
+        "  border-top: 1px solid @borders;"
+        "  margin-top: 4px;"
+        "  padding: 8px 8px 6px 8px;"
+        "  background: @theme_bg_color;"
+        "}"
+        ".move-table-result-score { font-size: 14px; font-weight: 700; color: @theme_text_color; }"
+        ".move-table-result-detail { font-size: 11px; color: @theme_fg_color; }"
     );
 
     Gtk::StyleContext::add_provider_for_display(
@@ -124,6 +132,7 @@ Gtk::Label* MoveTable::make_cell(const std::string& text, int width_chars, bool 
 }
 
 void MoveTable::append_move(const std::string& san) {
+    clear_result();
     Gtk::Label* cell = nullptr;
 
     if (m_white_to_move) {
@@ -170,6 +179,7 @@ void MoveTable::append_move(const std::string& san) {
 }
 
 void MoveTable::remove_last_move() {
+    clear_result();
     if (m_rows.empty()) return;
 
     if (m_white_to_move) {
@@ -197,8 +207,49 @@ void MoveTable::remove_last_move() {
     }
 }
 
+void MoveTable::set_result(const std::string& result, const std::string& detail) {
+    clear_result();
+    if (result.empty()) return;
+
+    m_result = result;
+    auto* box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 2);
+    box->add_css_class("move-table-result");
+    box->set_halign(Gtk::Align::FILL);
+
+    auto* score_label = Gtk::make_managed<Gtk::Label>(result);
+    score_label->add_css_class("move-table-result-score");
+    score_label->set_halign(Gtk::Align::CENTER);
+    box->append(*score_label);
+
+    if (!detail.empty()) {
+        auto* detail_label = Gtk::make_managed<Gtk::Label>(detail);
+        detail_label->add_css_class("move-table-result-detail");
+        detail_label->set_halign(Gtk::Align::FILL);
+        detail_label->set_wrap(true);
+        detail_label->set_justify(Gtk::Justification::CENTER);
+        box->append(*detail_label);
+    }
+
+    m_body.append(*box);
+    m_result_box = box;
+
+    auto adjustment = m_scrolled.get_vadjustment();
+    Glib::signal_idle().connect_once([adjustment]() {
+        adjustment->set_value(adjustment->get_upper());
+    });
+}
+
+void MoveTable::clear_result() {
+    if (m_result_box) {
+        m_body.remove(*m_result_box);
+        m_result_box = nullptr;
+    }
+    m_result.clear();
+}
+
 void MoveTable::clear() {
     if (m_menu.get_visible()) m_menu.popdown();
+    clear_result();
     if (m_current) m_current->remove_css_class("move-table-current");
     m_current = nullptr;
     for (const Row& row : m_rows) m_body.remove(*row.box);
@@ -214,6 +265,9 @@ std::string MoveTable::pgn_movetext() const {
         if (!m_rows[i].black_san.empty()) {
             out += ' ' + m_rows[i].black_san;
         }
+    }
+    if (!out.empty() && !m_result.empty()) {
+        out += ' ' + m_result;
     }
     return out;
 }

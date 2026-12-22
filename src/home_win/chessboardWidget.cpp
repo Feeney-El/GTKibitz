@@ -1766,6 +1766,7 @@ void ChessboardWidget::ensure_user_arrows_texture(double board_w, double board_h
         cr->set_source_rgba(colour.get_red(), colour.get_green(), colour.get_blue(), alpha);
 
         if (arrow.from_row == arrow.to_row && arrow.from_col == arrow.to_col) {
+            cr->begin_new_path();
             cr->set_line_width(sq_w * 0.08);
             cr->arc(x0, y0, sq_w * 0.43, 0.0, 2.0 * M_PI);
             cr->stroke();
@@ -1819,6 +1820,7 @@ void ChessboardWidget::ensure_user_arrows_texture(double board_w, double board_h
         cy = std::clamp(cy, radius * 0.5, board_h - radius * 0.5);
 
         cr->save();
+        cr->begin_new_path();
         cr->set_source_rgba(colour.get_red(), colour.get_green(), colour.get_blue(), 0.95);
         cr->arc(cx, cy, radius, 0.0, 2.0 * M_PI);
         cr->fill();
@@ -1832,6 +1834,9 @@ void ChessboardWidget::ensure_user_arrows_texture(double board_w, double board_h
         cr->move_to(cx - ext.x_bearing - ext.width / 2.0,
                     cy - ext.y_bearing - ext.height / 2.0);
         cr->show_text(text);
+        // show_text leaves a current point in the path (which restore() does not clear),
+        // so clear it here or a following arc() will draw a line from the order number.
+        cr->begin_new_path();
         cr->restore();
     };
 

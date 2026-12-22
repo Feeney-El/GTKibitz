@@ -209,6 +209,15 @@ Side side_to_move_in(const std::string& fen) {
                ? Side::Black : Side::White;
 }
 
+std::string join_uci_moves(const std::vector<std::string>& moves) {
+    std::string out;
+    for (size_t i = 0; i < moves.size(); ++i) {
+        if (i > 0) out += ' ';
+        out += moves[i];
+    }
+    return out;
+}
+
 void paint_clock(Gtk::Label& label, const std::string& name, int64_t ms, bool active, bool low) {
     const std::string next_text = name + "  " + format_clock_time(ms);
     if (label.get_text() != next_text) {
@@ -534,6 +543,7 @@ void ChessboardTab::on_undo_button_clicked() {
         uci_move_list.pop_back();
         m_moves.remove_last_move();
     }
+    m_moves.clear_result();
     m_history_fen = m_board.get_fen();
     m_game_finished = false;
     m_game_over_shown = false;
@@ -616,7 +626,6 @@ void ChessboardTab::record_move(const std::string& uci_move) {
             m_white_card.set_locked(true);
             m_black_card.set_locked(true);
         }
-        end_game_if_over();
     }
 
     char san[64] = {0};
@@ -628,24 +637,69 @@ void ChessboardTab::record_move(const std::string& uci_move) {
     m_moves.append_move(san_text);
 
     m_history_fen = m_board.get_fen();
-    check_game_end(mover, san_text);
+    if (m_game_started) {
+        end_game_if_over();
+    }
+    check_game_end();
 }
 
-// A position with no legal move ends the game. The move that gave it is checkmate when its SAN
-// carries '#', and a stalemate otherwise.
-void ChessboardTab::check_game_end(Side mover, const std::string& last_san) {
-    if (m_game_finished) return;
+// Evaluates checkmate and draw rules (stalemate, insufficient material, threefold repetition,
+// fifty-move rule) over the full move history and ends the game when any condition holds.
+void ChessboardTab::check_game_end() {
+    if (m_game_finished || m_game_over_shown) return;
 
-    std::vector<char> legal(4096, 0);
-    if (generate_valid_move(m_history_fen.c_str(), legal.data(), legal.size()) != 0) return;
-    if (legal[0] != '\0') return;
+    const std::string moves_str = join_uci_moves(uci_move_list);
+    const int32_t state =
+        game_state_from_history(m_board.start_fen().c_str(), moves_str.c_str());
+    if (state <= GAME_STATE_ONGOING) return;
+
+    std::string status_text;
+    std::string score_text;
+    std::string detail_text;
+    switch (state) {
+    case GAME_STATE_CHECKMATE_WHITE_WINS:
+        status_text = "Checkmate. White wins (1-0).";
+        score_text = "1-0";
+        detail_text = "White wins · Checkmate";
+        break;
+    case GAME_STATE_CHECKMATE_BLACK_WINS:
+        status_text = "Checkmate. Black wins (0-1).";
+        score_text = "0-1";
+        detail_text = "Black wins · Checkmate";
+        break;
+    case GAME_STATE_DRAW_STALEMATE:
+        status_text = "Stalemate. Draw (1/2-1/2).";
+        score_text = "1/2-1/2";
+        detail_text = "Draw · Stalemate";
+        break;
+    case GAME_STATE_DRAW_THREEFOLD:
+        status_text = "Threefold repetition. Draw (1/2-1/2).";
+        score_text = "1/2-1/2";
+        detail_text = "Draw · Threefold repetition";
+        break;
+    case GAME_STATE_DRAW_FIFTY_MOVE:
+        status_text = "Fifty-move rule. Draw (1/2-1/2).";
+        score_text = "1/2-1/2";
+        detail_text = "Draw · Fifty-move rule";
+        break;
+    case GAME_STATE_DRAW_INSUFFICIENT_MATERIAL:
+        status_text = "Insufficient material. Draw (1/2-1/2).";
+        score_text = "1/2-1/2";
+        detail_text = "Draw · Insufficient material";
+        break;
+    default:
+        return;
+    }
 
     m_game_finished = true;
+    if (m_clock_enabled && m_clock.started() && !m_clock.over()) {
+        m_clock.pause(now_ms());
+    }
     m_board.set_input_enabled(false);
-    m_game_status.set_text(!last_san.empty() && last_san.back() == '#'
-        ? std::string(mover == Side::White ? "Checkmate. White wins." : "Checkmate. Black wins.")
-        : std::string("Stalemate. Draw."));
+    m_game_status.set_text(status_text);
     m_game_status.set_visible(true);
+    m_moves.set_result(score_text, detail_text);
+    update_clock_labels();
     update_control_states();
 }
 
@@ -696,7 +750,7 @@ bool ChessboardTab::tick_clocks() {
 void ChessboardTab::update_clock_labels() {
     if (!m_clock_enabled) return;
     const int64_t now = now_ms();
-    const bool live = m_clock.started() && !m_clock.over() && !m_clock.paused();
+    const bool live = m_clock.started() && !m_clock.over() && !m_clock.paused() && !m_game_finished;
     const bool white_running = live && m_clock.running() == Side::White;
     const bool black_running = live && m_clock.running() == Side::Black;
     const int64_t white_ms = m_clock.remaining_ms(Side::White, now);
@@ -723,12 +777,35 @@ void ChessboardTab::update_clock_layout() {
 }
 
 void ChessboardTab::end_game_if_over() {
-    if (!m_clock.over() || m_game_over_shown) return;
+    if (!m_clock.over() || m_game_over_shown || m_game_finished) return;
     m_game_over_shown = true;
     m_board.set_input_enabled(false);
-    m_game_status.set_text(std::string(m_clock.loser() == Side::White ? "White" : "Black") +
-                           " loses on time");
+
+    if (m_engine_thread.joinable()) {
+        ++m_engine_generation;
+        if (!m_engine_cancel_sent && send_to_side_engine(m_engine_search_white ? 0 : 1, "stop")) {
+            m_engine_cancel_sent = true;
+        }
+    }
+
+    const Side loser = m_clock.loser();
+    const int winner_side = (loser == Side::White) ? 1 : 0; // 0 = White, 1 = Black
+    const bool draw_by_material =
+        has_insufficient_material_from_fen(m_history_fen.c_str(), winner_side) == 1;
+    if (draw_by_material) {
+        m_game_status.set_text(
+            std::string(loser == Side::White ? "White" : "Black") +
+            " timed out vs insufficient material. Draw (1/2-1/2).");
+        m_moves.set_result("1/2-1/2", "Draw · Insufficient material");
+    } else if (loser == Side::White) {
+        m_game_status.set_text("White loses on time. Black wins (0-1).");
+        m_moves.set_result("0-1", "Black wins · Time out");
+    } else {
+        m_game_status.set_text("Black loses on time. White wins (1-0).");
+        m_moves.set_result("1-0", "White wins · Time out");
+    }
     m_game_status.set_visible(true);
+    update_clock_labels();
     update_control_states();
 }
 

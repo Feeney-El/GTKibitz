@@ -26,9 +26,14 @@ public:
     void append_move(const std::string& san);
     // Removes the newest ply, restoring the current-move highlight to the ply before it.
     void remove_last_move();
+    // Shows the game result ("1-0", "0-1", "1/2-1/2") at the bottom of the move table,
+    // with an optional short description (e.g. "White wins · Checkmate", "Draw · Threefold repetition").
+    void set_result(const std::string& result, const std::string& detail = "");
+    void clear_result();
     void clear();
 
-    // Standard PGN movetext of all moves recorded so far (e.g. "1. e4 e5 2. Nf3"), or empty.
+    // Standard PGN movetext of all moves recorded so far (e.g. "1. e4 e5 2. Nf3"),
+    // including the game termination marker ("1-0", "0-1", "1/2-1/2") once the game ends.
     std::string pgn_movetext() const;
 
     // Emitted from the table's right-click menu.
@@ -65,4 +70,6 @@ private:
 
     bool m_white_to_move = true;
     Gtk::Label* m_current = nullptr;
+    Gtk::Box* m_result_box = nullptr;
+    std::string m_result;
 };

@@ -38,6 +38,26 @@ int32_t play_move_and_get_fen(
 // mated.
 int32_t check_state_from_fen(const char* fen);
 
+// Result codes returned by game_state_from_history.
+enum GameStateCode {
+    GAME_STATE_ONGOING = 0,
+    GAME_STATE_CHECKMATE_WHITE_WINS = 1,
+    GAME_STATE_CHECKMATE_BLACK_WINS = 2,
+    GAME_STATE_DRAW_STALEMATE = 3,
+    GAME_STATE_DRAW_THREEFOLD = 4,
+    GAME_STATE_DRAW_FIFTY_MOVE = 5,
+    GAME_STATE_DRAW_INSUFFICIENT_MATERIAL = 6,
+};
+
+// Evaluates the game state after replaying space-separated `uci_moves` (may be empty or NULL)
+// from `start_fen`. Checks checkmate before draw rules (stalemate, insufficient material,
+// threefold repetition, fifty-move rule). Returns a GameStateCode, or negative on invalid input.
+int32_t game_state_from_history(const char* start_fen, const char* uci_moves);
+
+// Whether `side` (0 = White, 1 = Black) has insufficient material to force or help-mate in `fen`.
+// Returns 1 if insufficient, 0 if sufficient, negative on invalid FEN or side.
+int32_t has_insufficient_material_from_fen(const char* fen, int32_t side);
+
 struct ChessEngine;
 struct ChessEngine* chess_engine_launch(const char* path);
 int chess_engine_send(struct ChessEngine* engine, const char* content);
