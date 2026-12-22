@@ -28,6 +28,9 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 
 cp "$EXE" "$OUT/GTKibitz.exe"
+if command -v strip >/dev/null 2>&1; then
+    strip --strip-unneeded "$OUT/GTKibitz.exe"
+fi
 cp -r "$BUILD_DIR/static" "$OUT/static"
 
 # ldd prints MSYS2 paths either as /c/msys64/ucrt64/bin/... or as /ucrt64/bin/...

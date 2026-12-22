@@ -165,10 +165,6 @@ private:
     void load_pieces();
     // Follows AppConfig when the set is changed from Setup > Appearance.
     void on_piece_set_changed();
-    // The same pieces for the captured rows: the companion set, plus a black silhouette of each
-    // so a white piece stays visible on the light background at icon size.
-    void load_captured_pieces();
-    void load_annotation_icons();
     // Re-derives both captured rows and the material lead from m_material_baseline and m_fen.
     void update_captured_pieces();
     void update_last_move_squares();
@@ -309,16 +305,13 @@ private:
     std::string m_black_spent;
     bool m_clock_white_to_move = true;
 
-    // Source assets (loaded once on startup or piece-set change)
+    // Source assets (shared via process-wide BoardAssetCache)
     Cairo::RefPtr<Cairo::ImageSurface> m_board_surface;
     std::array<Cairo::RefPtr<Cairo::ImageSurface>, PieceCount> m_piece_sources;
     // Which directory under static/piece those surfaces came from.
     std::string m_piece_set = "fresca";
-    std::map<std::string, Cairo::RefPtr<Cairo::ImageSurface>> m_captured_pieces;
-    std::map<std::string, Cairo::RefPtr<Cairo::ImageSurface>> m_captured_shadows;
     std::string m_annotation_square;
     MoveAnnotation m_annotation = MoveAnnotation::None;
-    std::map<MoveAnnotation, Cairo::RefPtr<Cairo::ImageSurface>> m_annotation_icons;
 
     // GPU-backed texture caches keyed by device pixel geometry & dirty flags.
     // Rebuilt only on resize, DPI change, or content mutation — never on drag/animation frames.

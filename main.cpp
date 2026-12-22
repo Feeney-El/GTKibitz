@@ -1,6 +1,8 @@
 #include <gtkmm.h>
 #include <gdk/gdkkeysyms.h>
+#include <glib.h>
 #include <csignal>
+#include <memory>
 // Include your custom tab headers
 #include "src/home_win/cb.h"
 #include "src/analyze/anal.h"
@@ -19,14 +21,31 @@ public:
             sigc::mem_fun(*this, &MyWindow::on_key_pressed), false);
         add_controller(key_ctrl);
 
-        // Append the custom class components directly as tabs!
+        // Append the Play tab immediately; Analyze and Setup are built lazily when first opened
+        // so startup does not construct hidden tabs before the window appears.
         m_notebook.append_page(m_home_page, "Play");
-        m_notebook.append_page(m_analyze_page, "Analyze");
-        m_notebook.append_page(m_setup_page, "Setup");
+        m_notebook.append_page(m_analyze_placeholder, "Analyze");
+        m_notebook.append_page(m_setup_placeholder, "Setup");
+        m_notebook.signal_switch_page().connect(
+            sigc::mem_fun(*this, &MyWindow::on_switch_page));
         set_child(m_notebook);
     }
 
 private:
+    void on_switch_page(Gtk::Widget* /*page*/, guint page_num) {
+        if (page_num == 1 && !m_analyze_page) {
+            m_analyze_page = std::make_unique<AnalyzeTab>();
+            m_analyze_page->set_hexpand(true);
+            m_analyze_page->set_vexpand(true);
+            m_analyze_placeholder.append(*m_analyze_page);
+        } else if (page_num == 2 && !m_setup_page) {
+            m_setup_page = std::make_unique<SetupTab>();
+            m_setup_page->set_hexpand(true);
+            m_setup_page->set_vexpand(true);
+            m_setup_placeholder.append(*m_setup_page);
+        }
+    }
+
     bool on_key_pressed(guint keyval, guint /*keycode*/, Gdk::ModifierType state) {
         if ((keyval == GDK_KEY_w || keyval == GDK_KEY_W) &&
             (state & Gdk::ModifierType::META_MASK) != Gdk::ModifierType::NO_MODIFIER_MASK) {
@@ -38,17 +57,25 @@ private:
 
 protected:
     Gtk::Notebook m_notebook;
-    
-    // Instantiating your custom components
+    Gtk::Box m_analyze_placeholder{Gtk::Orientation::VERTICAL};
+    Gtk::Box m_setup_placeholder{Gtk::Orientation::VERTICAL};
+
+    // Instantiating custom components (declared after placeholders so they detach cleanly on exit).
     ChessboardTab m_home_page;
-    AnalyzeTab m_analyze_page;
-    SetupTab m_setup_page;
+    std::unique_ptr<AnalyzeTab> m_analyze_page;
+    std::unique_ptr<SetupTab> m_setup_page;
 };
 
 int main(int argc, char* argv[]) {
     // Writing to an engine that has exited must fail with an error, not end the app.
     #ifdef SIGPIPE
         std::signal(SIGPIPE, SIG_IGN);
+    #endif
+    #if defined(_WIN32)
+        // Skip GTK4's slow WGL/Vulkan probing on Windows when DirectComposition is unavailable
+        // (which otherwise takes ~1.2-1.8 s before falling back to Cairo anyway). Users can still
+        // override this via the GSK_RENDERER environment variable.
+        g_setenv("GSK_RENDERER", "cairo", FALSE);
     #endif
     // Read config.json before any tab is built: the tabs list the engines it holds.
     AppConfig::instance().load();

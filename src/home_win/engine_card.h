@@ -69,7 +69,6 @@ private:
     sigc::connection m_color_connection;
     sigc::connection m_plot_connection;
     sigc::connection m_activity_connection;
-    GdkPixbufAnimation* m_activity_animation = nullptr;
     GdkPixbufAnimationIter* m_activity_iter = nullptr;
     sigc::signal<void(const std::string&)> m_toggle_requested;
     sigc::signal<void(const std::string&, const std::string&)> m_color_changed;

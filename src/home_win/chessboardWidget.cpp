@@ -166,6 +166,125 @@ Cairo::RefPtr<Cairo::ImageSurface> load_piece_from_set(const std::string& direct
     return {};
 }
 
+// Process-wide cache of decoded board, piece, captured-piece, and annotation surfaces so Play and
+// Analyze share one decoded copy, and captured/annotation icons are only loaded when first drawn.
+struct BoardAssetCache {
+    Cairo::RefPtr<Cairo::ImageSurface> board;
+    bool board_attempted = false;
+
+    std::map<std::string, std::array<Cairo::RefPtr<Cairo::ImageSurface>, 12>> piece_sets;
+
+    bool captured_loaded = false;
+    std::map<std::string, Cairo::RefPtr<Cairo::ImageSurface>> captured_pieces;
+    std::map<std::string, Cairo::RefPtr<Cairo::ImageSurface>> captured_shadows;
+
+    bool annotations_loaded = false;
+    std::map<MoveAnnotation, Cairo::RefPtr<Cairo::ImageSurface>> annotation_icons;
+
+    static BoardAssetCache& instance() {
+        static BoardAssetCache cache;
+        return cache;
+    }
+
+    Cairo::RefPtr<Cairo::ImageSurface> board_surface() {
+        if (!board_attempted) {
+            board_attempted = true;
+            try {
+                board = Cairo::ImageSurface::create_from_png("static/board/wood4.png");
+            } catch (const Glib::Error& ex) {
+                std::cerr << "Failed to load board background: " << ex.what() << std::endl;
+            }
+        }
+        return board;
+    }
+
+    const std::array<Cairo::RefPtr<Cairo::ImageSurface>, 12>& pieces_for(
+        const std::string& requested_set, std::string& resolved_set) {
+        auto load_set = [](const std::string& set) {
+            std::array<Cairo::RefPtr<Cairo::ImageSurface>, 12> pieces;
+            size_t loaded = 0;
+            const std::string directory = "static/piece/" + set + "/";
+            for (size_t i = 0; i < 12; ++i) {
+                if (auto surface = load_piece_from_set(directory, kPieceNames[i], kPieceSourceSize)) {
+                    pieces[i] = std::move(surface);
+                    ++loaded;
+                }
+            }
+            return std::make_pair(std::move(pieces), loaded);
+        };
+
+        if (auto it = piece_sets.find(requested_set); it != piece_sets.end()) {
+            resolved_set = requested_set;
+            return it->second;
+        }
+
+        auto [pieces, loaded] = load_set(requested_set);
+        if (loaded == 12 || requested_set == kFallbackPieceSet) {
+            resolved_set = requested_set;
+            return piece_sets.emplace(requested_set, std::move(pieces)).first->second;
+        }
+
+        std::cerr << "Piece set '" << requested_set << "' is incomplete; using "
+                  << kFallbackPieceSet << "." << std::endl;
+        resolved_set = kFallbackPieceSet;
+        if (auto it = piece_sets.find(kFallbackPieceSet); it != piece_sets.end()) {
+            return it->second;
+        }
+        auto [fallback_pieces, fallback_loaded] = load_set(kFallbackPieceSet);
+        (void)fallback_loaded;
+        return piece_sets.emplace(kFallbackPieceSet, std::move(fallback_pieces)).first->second;
+    }
+
+    void ensure_captured_loaded() {
+        if (captured_loaded) return;
+        captured_loaded = true;
+        for (const char* piece_name : kPieceNames) {
+            auto surface = load_piece_surface(
+                std::string("static/piece/companion/") + piece_name + ".svg", kIconSourceSize);
+            if (!surface) continue;
+            captured_pieces[piece_name] = surface;
+
+            // The companion white pieces are white-filled, so at icon size they would vanish on
+            // the light board and window backgrounds. A black silhouette drawn under each one
+            // gives them the edge lichess's captured pieces have.
+            auto shadow = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32,
+                                                      surface->get_width(), surface->get_height());
+            auto shadow_cr = Cairo::Context::create(shadow);
+            shadow_cr->set_source(surface, 0.0, 0.0);
+            shadow_cr->paint();
+            shadow_cr->set_operator(Cairo::Context::Operator::IN);
+            shadow_cr->set_source_rgb(0.0, 0.0, 0.0);
+            shadow_cr->paint();
+            shadow_cr->set_operator(Cairo::Context::Operator::OVER);
+            shadow->mark_dirty();
+            captured_shadows[piece_name] = shadow;
+        }
+    }
+
+    const std::map<MoveAnnotation, Cairo::RefPtr<Cairo::ImageSurface>>& annotation_icons_map() {
+        if (!annotations_loaded) {
+            annotations_loaded = true;
+            constexpr std::array<MoveAnnotation, 6> kTypes = {
+                MoveAnnotation::Brilliant,
+                MoveAnnotation::Great,
+                MoveAnnotation::Interesting,
+                MoveAnnotation::Inaccuracy,
+                MoveAnnotation::Mistake,
+                MoveAnnotation::Blunder,
+            };
+            for (MoveAnnotation ann : kTypes) {
+                const char* path = move_annotation_icon_path(ann);
+                if (!path) continue;
+                if (auto surface = load_piece_surface(path, kIconSourceSize);
+                    surface && surface->get_width() > 0 && surface->get_height() > 0) {
+                    annotation_icons[ann] = surface;
+                }
+            }
+        }
+        return annotation_icons;
+    }
+};
+
 // Two-character piece code from the logic library; an empty square arrives as "  ".
 bool is_piece_code(const std::string& code) {
     return code.size() == 2 && !std::isspace(static_cast<unsigned char>(code[0])) &&
@@ -329,18 +448,12 @@ ChessboardWidget::ChessboardWidget() {
     set_vexpand(true);
     set_size_request(300, 300);
 
-    // 1. Load Board Surface
-    try {
-        m_board_surface = Cairo::ImageSurface::create_from_png("static/board/wood4.png");
-    } catch (const Glib::Error& ex) {
-        std::cerr << "Failed to load board background: " << ex.what() << std::endl;
-    }
+    // 1. Load Board Surface (shared across board widgets)
+    m_board_surface = BoardAssetCache::instance().board_surface();
 
-    // 2. Load 256x256 Crisp SVG Piece Sources, and the companion set for the captured rows
+    // 2. Load 256x256 Crisp SVG Piece Sources (shared); captured & annotation icons load lazily
     m_piece_set = AppConfig::instance().piece_set();
     load_pieces();
-    load_captured_pieces();
-    load_annotation_icons();
     SoundPlayer::instance().warmup();
     // Setup > Appearance writes the choice to AppConfig; every open board picks it up from here.
     m_piece_set_connection = AppConfig::instance().signal_piece_set_changed().connect(
@@ -382,50 +495,11 @@ ChessboardWidget::~ChessboardWidget() {
 }
 
 void ChessboardWidget::load_pieces() {
-    auto load = [](const std::string& set) {
-        std::array<Cairo::RefPtr<Cairo::ImageSurface>, PieceCount> pieces;
-        size_t loaded = 0;
-        const std::string directory = "static/piece/" + set + "/";
-        for (size_t i = 0; i < PieceCount; ++i) {
-            if (auto surface = load_piece_from_set(directory, kPieceNames[i], kPieceSourceSize)) {
-                pieces[i] = std::move(surface);
-                ++loaded;
-            }
-        }
-        return std::make_pair(std::move(pieces), loaded);
-    };
-
-    auto [pieces, loaded] = load(m_piece_set);
-    // A set that a hand-edited config.json names but the folder no longer holds would leave an
-    // empty board, so anything short of all twelve files falls back to the shipped set.
-    if (loaded != PieceCount && m_piece_set != kFallbackPieceSet) {
-        std::cerr << "Piece set '" << m_piece_set << "' is incomplete; using " << kFallbackPieceSet
-                  << "." << std::endl;
-        m_piece_set = kFallbackPieceSet;
-        std::tie(pieces, loaded) = load(m_piece_set);
-    }
-    m_piece_sources = std::move(pieces);
+    std::string resolved;
+    m_piece_sources = BoardAssetCache::instance().pieces_for(m_piece_set, resolved);
+    m_piece_set = std::move(resolved);
     m_pieces_dirty = true;
     if (!m_arrows.empty()) m_arrows_dirty = true;
-}
-
-void ChessboardWidget::load_annotation_icons() {
-    constexpr std::array<MoveAnnotation, 6> kTypes = {
-        MoveAnnotation::Brilliant,
-        MoveAnnotation::Great,
-        MoveAnnotation::Interesting,
-        MoveAnnotation::Inaccuracy,
-        MoveAnnotation::Mistake,
-        MoveAnnotation::Blunder,
-    };
-    for (MoveAnnotation ann : kTypes) {
-        const char* path = move_annotation_icon_path(ann);
-        if (!path) continue;
-        if (auto surface = load_piece_surface(path, kIconSourceSize);
-            surface && surface->get_width() > 0 && surface->get_height() > 0) {
-            m_annotation_icons[ann] = surface;
-        }
-    }
 }
 
 void ChessboardWidget::set_move_annotation(const std::string& dest_square, MoveAnnotation annotation) {
@@ -454,30 +528,6 @@ void ChessboardWidget::set_piece_set(const std::string& set) {
 
 void ChessboardWidget::on_piece_set_changed() {
     set_piece_set(AppConfig::instance().piece_set());
-}
-
-void ChessboardWidget::load_captured_pieces() {
-    for (const char* piece_name : kPieceNames) {
-        auto surface = load_piece_surface(
-            std::string("static/piece/companion/") + piece_name + ".svg", kIconSourceSize);
-        if (!surface) continue;
-        m_captured_pieces[piece_name] = surface;
-
-        // The companion white pieces are white-filled, so at icon size they would vanish on the
-        // light board and window backgrounds. A black silhouette drawn under each one gives them
-        // the edge lichess's captured pieces have.
-        auto shadow = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32,
-                                                  surface->get_width(), surface->get_height());
-        auto shadow_cr = Cairo::Context::create(shadow);
-        shadow_cr->set_source(surface, 0.0, 0.0);
-        shadow_cr->paint();
-        shadow_cr->set_operator(Cairo::Context::Operator::IN);
-        shadow_cr->set_source_rgb(0.0, 0.0, 0.0);
-        shadow_cr->paint();
-        shadow_cr->set_operator(Cairo::Context::Operator::OVER);
-        shadow->mark_dirty();
-        m_captured_shadows[piece_name] = shadow;
-    }
 }
 
 void ChessboardWidget::update_captured_pieces() {
@@ -1873,8 +1923,9 @@ void ChessboardWidget::ensure_annotation_texture(double sq_w, double sq_h, doubl
         m_annotation_texture.reset();
         return;
     }
-    const auto icon_it = m_annotation_icons.find(m_annotation);
-    if (icon_it == m_annotation_icons.end() || !icon_it->second) {
+    const auto& icons = BoardAssetCache::instance().annotation_icons_map();
+    const auto icon_it = icons.find(m_annotation);
+    if (icon_it == icons.end() || !icon_it->second) {
         m_annotation_texture.reset();
         return;
     }
@@ -2339,16 +2390,20 @@ void ChessboardWidget::draw_captured_row(const Cairo::RefPtr<Cairo::Context>& cr
     };
 
     double x = board_right - row_width;
-    for (const auto& code : pieces) {
-        const auto piece = m_captured_pieces.find(code);
-        if (piece == m_captured_pieces.end()) {
+    if (!pieces.empty()) {
+        auto& cache = BoardAssetCache::instance();
+        cache.ensure_captured_loaded();
+        for (const auto& code : pieces) {
+            const auto piece = cache.captured_pieces.find(code);
+            if (piece == cache.captured_pieces.end()) {
+                x += kCapturedIconSize;
+                continue;
+            }
+            const auto shadow = cache.captured_shadows.find(code);
+            if (shadow != cache.captured_shadows.end()) paint_at(x, shadow->second, 0.5, 0.6, 0.35);
+            paint_at(x, piece->second, 0.0, 0.0, 1.0);
             x += kCapturedIconSize;
-            continue;
         }
-        const auto shadow = m_captured_shadows.find(code);
-        if (shadow != m_captured_shadows.end()) paint_at(x, shadow->second, 0.5, 0.6, 0.35);
-        paint_at(x, piece->second, 0.0, 0.0, 1.0);
-        x += kCapturedIconSize;
     }
 
     if (!badge.empty()) {

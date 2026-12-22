@@ -5,6 +5,21 @@
 namespace {
 constexpr int kActivityIndicatorSize = 24;
 constexpr unsigned int kActivityFrameIntervalMs = 40;
+
+// Shared lazily-loaded spinner animation so constructing multiple EngineCards does not decode
+// the GIF repeatedly on startup.
+GdkPixbufAnimation* shared_activity_animation() {
+    static bool attempted = false;
+    static GdkPixbufAnimation* animation = nullptr;
+    if (!attempted) {
+        attempted = true;
+        GError* load_error = nullptr;
+        animation = gdk_pixbuf_animation_new_from_file(
+            "static/gifs/Dual Ball@1x-1.0s-200px-200px.gif", &load_error);
+        if (load_error) g_error_free(load_error);
+    }
+    return animation;
+}
 }
 
 EngineCard::EngineCard(const std::string& engine_name, const std::string& color_hex)
@@ -15,10 +30,6 @@ EngineCard::EngineCard(const std::string& engine_name, const std::string& color_
     set_label_widget(m_title_row);
     m_activity_image.set_size_request(kActivityIndicatorSize, kActivityIndicatorSize);
     m_activity_image.set_visible(false);
-    GError* load_error = nullptr;
-    m_activity_animation = gdk_pixbuf_animation_new_from_file(
-        "static/gifs/Dual Ball@1x-1.0s-200px-200px.gif", &load_error);
-    if (load_error) g_error_free(load_error);
 
     set_child(m_body);
     m_body.set_margin(8);
@@ -58,7 +69,6 @@ EngineCard::EngineCard(const std::string& engine_name, const std::string& color_
 
 EngineCard::~EngineCard() {
     stop_activity_animation();
-    if (m_activity_animation) g_object_unref(m_activity_animation);
 }
 
 std::string EngineCard::color_hex() const {
@@ -129,12 +139,13 @@ void EngineCard::on_settings_clicked() {
 }
 
 void EngineCard::start_activity_animation() {
-    if (!m_activity_animation || m_activity_iter) return;
+    GdkPixbufAnimation* animation = shared_activity_animation();
+    if (!animation || m_activity_iter) return;
     GTimeVal start_time{};
     const gint64 now = g_get_real_time();
     start_time.tv_sec = now / G_USEC_PER_SEC;
     start_time.tv_usec = now % G_USEC_PER_SEC;
-    m_activity_iter = gdk_pixbuf_animation_get_iter(m_activity_animation, &start_time);
+    m_activity_iter = gdk_pixbuf_animation_get_iter(animation, &start_time);
     if (!m_activity_iter) return;
 
     m_activity_image.set_visible(true);
