@@ -84,6 +84,13 @@ cp -r "$PREFIX/share/icons/Adwaita" "$OUT/share/icons/"
 if [ -d "$PREFIX/share/icons/hicolor" ]; then
     cp -r "$PREFIX/share/icons/hicolor" "$OUT/share/icons/"
 fi
+if command -v gtk4-update-icon-cache >/dev/null 2>&1; then
+    for theme in Adwaita hicolor; do
+        if [ -d "$OUT/share/icons/$theme" ]; then
+            gtk4-update-icon-cache -q -t -f "$OUT/share/icons/$theme" || true
+        fi
+    done
+fi
 cp -r "$PREFIX/etc/fonts" "$OUT/etc/"
 if [ -d "$PREFIX/share/fontconfig" ]; then
     cp -r "$PREFIX/share/fontconfig" "$OUT/share/"

@@ -3,6 +3,12 @@
 #include <glib.h>
 #include <csignal>
 #include <memory>
+#if defined(_WIN32)
+#include <chrono>
+#include <filesystem>
+#include <string>
+#include <windows.h>
+#endif
 // Include your custom tab headers
 #include "src/home_win/cb.h"
 #include "src/analyze/anal.h"
@@ -66,6 +72,38 @@ protected:
     std::unique_ptr<SetupTab> m_setup_page;
 };
 
+#if defined(_WIN32)
+// Inno Setup preserves build-time timestamps on icon-theme.cache while creating the parent icon
+// directories at install time. When the directory mtime is newer than the cache, GTK4 marks the
+// cache outdated and scans every icon subdirectory on every launch (~1-1.5 s penalty).
+static void ensure_bundled_icon_caches_fresh() {
+    std::wstring buf(MAX_PATH, L'\0');
+    DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    while (len == buf.size() && buf.size() < 32768) {
+        buf.resize(buf.size() * 2);
+        len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    }
+    if (len == 0) return;
+    buf.resize(len);
+
+    namespace fs = std::filesystem;
+    const fs::path icons_root = fs::path(buf).parent_path() / L"share" / L"icons";
+    for (const wchar_t* theme : {L"Adwaita", L"hicolor"}) {
+        std::error_code ec;
+        const fs::path dir = icons_root / theme;
+        const fs::path cache = dir / L"icon-theme.cache";
+        if (!fs::is_regular_file(cache, ec)) continue;
+        const auto dir_time = fs::last_write_time(dir, ec);
+        if (ec) continue;
+        const auto cache_time = fs::last_write_time(cache, ec);
+        if (ec) continue;
+        if (cache_time < dir_time) {
+            fs::last_write_time(cache, dir_time + std::chrono::seconds(1), ec);
+        }
+    }
+}
+#endif
+
 int main(int argc, char* argv[]) {
     // Writing to an engine that has exited must fail with an error, not end the app.
     #ifdef SIGPIPE
@@ -76,6 +114,7 @@ int main(int argc, char* argv[]) {
         // (which otherwise takes ~1.2-1.8 s before falling back to Cairo anyway). Users can still
         // override this via the GSK_RENDERER environment variable.
         g_setenv("GSK_RENDERER", "cairo", FALSE);
+        ensure_bundled_icon_caches_fresh();
     #endif
     // Read config.json before any tab is built: the tabs list the engines it holds.
     AppConfig::instance().load();
