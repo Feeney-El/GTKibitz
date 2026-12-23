@@ -85,14 +85,18 @@ bool is_terminal_position(const std::string& fen, bool& is_checkmate) {
     return true;
 }
 
-double mover_win_prob(const PlyScore& score, bool mover_is_white) {
+double win_prob_for_side(int white_centipawns, bool mate, bool side_is_white) {
     double white_win = 0.5;
-    if (score.mate) {
-        white_win = (score.white_centipawns > 0) ? 1.0 : 0.0;
+    if (mate) {
+        white_win = (white_centipawns > 0) ? 1.0 : 0.0;
     } else {
-        white_win = 1.0 / (1.0 + std::exp(-0.00368208 * score.white_centipawns));
+        white_win = 1.0 / (1.0 + std::exp(-0.00368208 * white_centipawns));
     }
-    return mover_is_white ? white_win : (1.0 - white_win);
+    return side_is_white ? white_win : (1.0 - white_win);
+}
+
+double mover_win_prob(const PlyScore& score, bool mover_is_white) {
+    return win_prob_for_side(score.white_centipawns, score.mate, mover_is_white);
 }
 
 int piece_value_at_square(const std::string& fen, const std::string& sq) {
@@ -178,14 +182,28 @@ MoveAnnotation classify_move(const MoveNode& node, const PlyScore& before, const
         }
     }
 
-    // Speculative / fighting piece sacrifices that do not already qualify as Brilliant or Great.
+    // Interesting (!?): the move does not hurt the mover's evaluation too much (win_loss < 0.05),
+    // and leaves the opponent with only one reply that holds the evaluation while every other reply
+    // hurts the opponent significantly (MultiPV #1 vs #2 win-probability gap >= 0.10). Routine equal
+    // or winning captures where the opponent's only move is simply recapturing on the same square
+    // are excluded so normal piece trades are not flagged.
     if (node.ply > 6 && node.parent && node.uci.size() >= 4 && win_loss < 0.05 &&
-        after_win >= 0.40 && count_legal_moves(node.parent->fen) > 1) {
+        after.has_second && count_legal_moves(node.fen) > 1) {
+        const std::string dest_sq = node.uci.substr(2, 2);
         const int moved_val = piece_value_at_square(node.parent->fen, node.uci.substr(0, 2));
-        const int captured_val = piece_value_at_square(node.parent->fen, node.uci.substr(2, 2));
-        if (moved_val >= 3 && (moved_val - captured_val) >= 2 &&
-            opponent_can_capture_square(node.fen, node.uci.substr(2, 2))) {
-            return MoveAnnotation::Interesting;
+        const int captured_val = piece_value_at_square(node.parent->fen, dest_sq);
+        const bool routine_trade_recapture =
+            captured_val > 0 && captured_val >= moved_val &&
+            after.best_move.size() >= 4 && after.best_move.compare(2, 2, dest_sq) == 0;
+        if (!routine_trade_recapture) {
+            const bool opp_is_white = !node.white;
+            const double opp_best_win =
+                win_prob_for_side(after.white_centipawns, after.mate, opp_is_white);
+            const double opp_second_win =
+                win_prob_for_side(after.second_white_centipawns, after.second_mate, opp_is_white);
+            if ((opp_best_win - opp_second_win) >= 0.10) {
+                return MoveAnnotation::Interesting;
+            }
         }
     }
 
@@ -934,6 +952,7 @@ void AnalyzeTab::start_walk(EngineRun& run) {
         request.ply = node->ply;
         request.position_cmd = build_position_command(root_fen, m_tree.path_uci(node));
         request.go_cmd = go_cmd;
+        request.multipv = 2;
         request.walk = true;
         requests.push_back(std::move(request));
     }
@@ -1603,10 +1622,12 @@ void AnalyzeTab::eval_worker(EngineRun& run) {
 // last scored line is the answer: one result per position is what the curve wants and what the walk's
 // progress counts, so a line per depth must not look like a finished ply.
 void AnalyzeTab::stream_search(EngineRun& run, const EvalRequest& request) {
-    bool posted = false;   // live: a scored line has already reached the GUI
-    bool has_line = false; // walk: the last scored line is waiting for the bestmove
+    bool posted = false;  // live: a scored line has already reached the GUI
+    bool has_pv1 = false; // walk: the last MultiPV #1 line is waiting for the bestmove
+    bool has_pv2 = false; // walk: the last MultiPV #2 line (to detect only-move replies)
     std::set<int> posted_exact_multipvs;
-    EvalResult last_line;
+    EvalResult last_pv1;
+    EvalResult last_pv2;
 
     for (;;) {
         char* raw = chess_engine_read_line(run.engine);
@@ -1622,8 +1643,16 @@ void AnalyzeTab::stream_search(EngineRun& run, const EvalRequest& request) {
             if (run.cut_short) return;
             if (!request.walk && posted) return;
 
-            if (has_line) {
-                run.results.push_back(last_line);
+            if (has_pv1) {
+                if (has_pv2 && !last_pv2.best_move.empty() &&
+                    last_pv2.best_move != last_pv1.best_move &&
+                    last_pv2.depth >= last_pv1.depth - 1) {
+                    last_pv1.has_second = true;
+                    last_pv1.second_white_centipawns = last_pv2.white_centipawns;
+                    last_pv1.second_mate = last_pv2.mate;
+                    last_pv1.second_mate_moves = last_pv2.mate_moves;
+                }
+                run.results.push_back(last_pv1);
             } else {
                 EvalResult empty{request.fen, request.ply, false, 0, 0};
                 empty.walk = request.walk;
@@ -1642,10 +1671,15 @@ void AnalyzeTab::stream_search(EngineRun& run, const EvalRequest& request) {
         if (!parse_info_line(line, request.fen, result)) continue;
 
         if (request.walk) {
-            if (result.multipv != 1) continue;
-            if (result.is_bound && has_line) continue;
-            last_line = result;
-            has_line = true;
+            if (result.multipv == 1) {
+                if (result.is_bound && has_pv1) continue;
+                last_pv1 = result;
+                has_pv1 = true;
+            } else if (result.multipv == 2) {
+                if (result.is_bound && has_pv2) continue;
+                last_pv2 = result;
+                has_pv2 = true;
+            }
             continue;
         }
 
@@ -1705,9 +1739,34 @@ void AnalyzeTab::on_evaluation_finished() {
             if (result.multipv == 1 &&
                 (result.walk || is_main_line_position(result.ply, result.fen))) {
                 // The curve: the last score per ply on the main line, kept whether or not this engine is plotted.
-                run.eval_by_ply[result.ply] =
-                    PlyScore{result.white_centipawns, result.mate, result.mate_moves, result.best_move};
+                PlyScore score{result.white_centipawns, result.mate, result.mate_moves, result.best_move};
+                if (result.has_second) {
+                    score.has_second = true;
+                    score.second_white_centipawns = result.second_white_centipawns;
+                    score.second_mate = result.second_mate;
+                    score.second_mate_moves = result.second_mate_moves;
+                } else if (!result.walk) {
+                    if (auto existing = run.eval_by_ply.find(result.ply);
+                        existing != run.eval_by_ply.end() && existing->second.has_second) {
+                        score.has_second = true;
+                        score.second_white_centipawns = existing->second.second_white_centipawns;
+                        score.second_mate = existing->second.second_mate;
+                        score.second_mate_moves = existing->second.second_mate_moves;
+                    }
+                }
+                run.eval_by_ply[result.ply] = std::move(score);
                 if (run.plotted) plot_changed = true;
+            } else if (!result.walk && result.multipv == 2 &&
+                       is_main_line_position(result.ply, result.fen)) {
+                if (auto existing = run.eval_by_ply.find(result.ply);
+                    existing != run.eval_by_ply.end() && !result.best_move.empty() &&
+                    result.best_move != existing->second.best_move) {
+                    existing->second.has_second = true;
+                    existing->second.second_white_centipawns = result.white_centipawns;
+                    existing->second.second_mate = result.mate;
+                    existing->second.second_mate_moves = result.mate_moves;
+                    if (run.plotted) plot_changed = true;
+                }
             }
 
             // The bar, the arrows, the PV lines and the status line follow the position on the board only.

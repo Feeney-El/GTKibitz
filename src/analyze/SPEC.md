@@ -112,7 +112,8 @@ pasted PGN is read into the same move tree.
   rook, bishop or knight is visible.
 - **Multiple lines (MultiPV) in engine cards.** Each engine's Settings dialog includes a **Multiple lines**
   spin control (1–10, persisted as `analyze_multipv` in `config.json`). When the engine declares UCI
-  `MultiPV`, live analysis sets it to the configured count while whole-game Evaluation walks stay at `1`.
+  `MultiPV`, live analysis sets it to the configured count while whole-game Evaluation walks use `2`
+  so the move classifier can detect positions where the opponent has only one holding reply (`!?`).
   While an engine is running live, its card extends below the action buttons (`PvLinesView`,
   `src/home_win/pv_lines_view.{h,cpp}`) to show each line's score and numbered SAN continuation (e.g.
   `+2.00 1. Ne4 b5 2. Bc3 a3 ...`). Stopping the engine clears and hides those lines, collapsing the card.

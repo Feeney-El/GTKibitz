@@ -26,6 +26,10 @@ struct PlyScore {
     bool mate = false;
     int mate_moves = 0;
     std::string best_move;
+    bool has_second = false;
+    int second_white_centipawns = 0;
+    bool second_mate = false;
+    int second_mate_moves = 0;
 };
 
 struct EvalResult {
@@ -39,6 +43,10 @@ struct EvalResult {
     int multipv = 1;
     bool is_bound = false;
     std::string best_move;
+    bool has_second = false;
+    int second_white_centipawns = 0;
+    bool second_mate = false;
+    int second_mate_moves = 0;
     std::vector<std::string> pv_uci;
     std::vector<PvMove> pv_moves;
     bool pv_truncated = false;
